@@ -148,3 +148,25 @@ def test_no_prompt_at_all_when_every_other_session_is_idle():
         tmux_mod.TMUXMultiQueue.kill_other_queues(queue, ask_first=True)
 
     assert not ask.called
+
+
+def test_the_monitor_default_matches_run_signature_and_offers_attach():
+    """`hybrid` is what makes [a]-to-attach reachable.
+
+    `run()` has defaulted to 'hybrid' all along, but the config default was
+    'inline' and the config is what a CLI passes -- so the attachable side
+    session was never spawned and the keypress path was dead code for every
+    config-driven queue. `_dispatch_monitor` only creates a side session on
+    the hybrid branch, and `_run_live_with_attach` gates key handling on
+    `side_session is not None`.
+    """
+    import inspect
+
+    from cmd_queue.backends.tmux import TMUXMultiQueue
+    from cmd_queue.cli_boilerplate import CmdQueueConfigMixin
+
+    signature_default = inspect.signature(
+        TMUXMultiQueue.run).parameters['monitor'].default
+    assert CmdQueueConfigMixin()['monitor'] == signature_default == 'hybrid'
+    # Opting out is still one flag.
+    assert CmdQueueConfigMixin(monitor='inline')['monitor'] == 'inline'

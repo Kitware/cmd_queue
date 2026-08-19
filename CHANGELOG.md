@@ -24,6 +24,19 @@ press. The rich monitor degrades gracefully in all of those.
 Only defaults moved. `with_textual='auto'` still resolves as before, and
 `--with_textual=1` opts in.
 
+### The attachable monitor is the default
+
+`monitor` now defaults to `hybrid` instead of `inline`, matching what
+`TMUXMultiQueue.run()` has always had in its own signature. The config default
+is what a CLI actually passes, so `inline` meant the attachable side session
+was never spawned and the `[a]`-to-attach path was unreachable for every
+config-driven queue -- the code was there, the default never selected it.
+
+`hybrid` gives the same inline table plus a tmux session you can drop into with
+`[a]` and leave with `[q]` without killing anything. `--monitor=inline` opts
+out; non-interactive runs are unaffected, since key handling is gated on stdin
+being a terminal either way.
+
 ### Conflicting tmux sessions no longer block unattended runs
 
 `other_session_handler` now defaults to `auto` (was `ask`), and `auto` asks

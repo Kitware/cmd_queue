@@ -199,17 +199,17 @@ class CMDQueueConfig(scfg.DataConfig):
     )
 
     monitor = scfg.Value(
-        'inline',
+        'hybrid',
         # NOTE: type=str is important. Without it scriptconfig smartcasts the
         # string 'none' to Python None, which then fails choices validation.
         type=str,
         help=ub.paragraph(
             """
             Where the live status UI runs while jobs execute.
-            hybrid = inline monitor + attachable tmux session (best for
-            interactive use); inline = inline only (default); tmux =
-            detached tmux session only (survives the calling shell); none
-            = headless (reattach hint still printed).
+            hybrid = inline monitor + attachable tmux session, press [a] to
+            drop into a worker and [q] to detach (default); inline = inline
+            only, no attach; tmux = detached tmux session only (survives the
+            calling shell); none = headless (reattach hint still printed).
             """
         ),
         group='cmd-queue',
@@ -452,14 +452,14 @@ class CmdQueueConfigMixin(kw.Config):
     )
 
     monitor: str = kw.Value(
-        'inline',
+        'hybrid',
         help=ub.paragraph(
             """
             Where the live status UI runs while jobs execute.
-            hybrid = inline monitor + attachable tmux session (best for
-            interactive use); inline = inline only (default); tmux =
-            detached tmux session only (survives the calling shell); none
-            = headless (reattach hint still printed).
+            hybrid = inline monitor + attachable tmux session, press [a] to
+            drop into a worker and [q] to detach (default); inline = inline
+            only, no attach; tmux = detached tmux session only (survives the
+            calling shell); none = headless (reattach hint still printed).
             """
         ),
         group='cmd-queue',
