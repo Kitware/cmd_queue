@@ -749,7 +749,7 @@ class TMUXMultiQueue(base_queue.Queue):
         onfail: str = 'kill',
         onexit: str = '',
         system: bool = False,
-        with_textual: str = False,
+        with_textual: str | bool = False,
         check_other_sessions: Optional[bool] = None,
         other_session_handler: str = 'auto',
         monitor: str = 'hybrid',
@@ -880,7 +880,7 @@ class TMUXMultiQueue(base_queue.Queue):
         manifest_path: Any,
         onfail: str,
         onexit: str,
-        with_textual: str = False,
+        with_textual: str | bool = False,
     ) -> Any:
         if monitor == 'inline':
             return self.monitor(
