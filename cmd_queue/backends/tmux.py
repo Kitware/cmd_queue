@@ -1147,10 +1147,12 @@ class TMUXMultiQueue(base_queue.Queue):
     ):
         from rich import print as rich_print
 
-        if manifest_path is not None:
-            rich_print(
-                f'[dim]To reattach: cmd_queue monitor --manifest={manifest_path}[/dim]'
-            )
+        # Context-aware: from inside tmux the workers are already reachable and
+        # the navigation key is the useful hint, not a reattach command for a
+        # shell the reader is not in. See cmd_queue.monitor_tips.
+        from cmd_queue.monitor_tips import hint_line
+
+        rich_print(hint_line(manifest_path))
 
         is_running = True
         while is_running:
@@ -1159,7 +1161,13 @@ class TMUXMultiQueue(base_queue.Queue):
                 return self._build_live_renderable(side_session=side_session)
 
             app = CmdQueueMonitorApp(
-                table_fn, kill_fn=self.kill, attach_session=side_session
+                table_fn,
+                kill_fn=self.kill,
+                attach_session=side_session,
+                # So [h] can offer the reattach command and the tmux
+                # navigation keys; this backend's workers ARE tmux sessions.
+                manifest_path=manifest_path,
+                has_tmux_workers=True,
             )
             app.run()
 
@@ -1322,10 +1330,12 @@ class TMUXMultiQueue(base_queue.Queue):
 
         from rich import print as rich_print
 
-        if manifest_path is not None:
-            rich_print(
-                f'[dim]To reattach: cmd_queue monitor --manifest={manifest_path}[/dim]'
-            )
+        # Context-aware: from inside tmux the workers are already reachable and
+        # the navigation key is the useful hint, not a reattach command for a
+        # shell the reader is not in. See cmd_queue.monitor_tips.
+        from cmd_queue.monitor_tips import hint_line
+
+        rich_print(hint_line(manifest_path))
 
         use_keys = side_session is not None and sys.stdin.isatty()
         try:
@@ -1639,8 +1649,8 @@ def _attach_hint_renderable(session_name: str) -> Any:
     verb = 'switch-client' if os.environ.get('TMUX') else 'attach'
     return Text.from_markup(
         rf'[dim]Press \[a] to {verb} to monitor session '
-        f"'{session_name}'  •  \\[q] to stop watching (queue keeps "
-        'running)[/dim]'
+        f"'{session_name}'  •  \\[h] tips  •  \\[q] to stop watching "
+        '(queue keeps running)[/dim]'
     )
 
 
@@ -1719,11 +1729,30 @@ def _run_live_with_attach(
 
     fd = sys.stdin.fileno()
     old_settings = termios.tcgetattr(fd)
+
+    # Toggled by [h]. The tips go INSIDE the live renderable rather than being
+    # printed: a print during Live fights the repaint and lands wherever the
+    # cursor happens to be.
+    show_tips = False
+
+    def _framed():
+        renderable, finished, agg = build_renderable()
+        if show_tips:
+            from rich.console import Group
+
+            from cmd_queue.monitor_tips import tips_renderable
+
+            renderable = Group(
+                renderable,
+                tips_renderable(side_session, title='Watching this queue'),
+            )
+        return renderable, finished, agg
+
     try:
         while True:
             tty.setcbreak(fd)
             attach_requested = False
-            renderable, finished, _ = build_renderable()
+            renderable, finished, _ = _framed()
             with Live(renderable, refresh_per_second=4, console=console) as live:
                 while not finished:
                     check_deadline()
@@ -1735,11 +1764,13 @@ def _run_live_with_attach(
                         if ch in ('a', 'A'):
                             attach_requested = True
                             break
-                        if ch in ('q', 'Q'):
+                        if ch in ('h', 'H', '?'):
+                            show_tips = not show_tips
+                        elif ch in ('q', 'Q'):
                             return
-                        if ch == '\x03':  # Ctrl-C
+                        elif ch == '\x03':  # Ctrl-C
                             raise KeyboardInterrupt
-                    renderable, finished, _ = build_renderable()
+                    renderable, finished, _ = _framed()
                     live.update(renderable)
             if not attach_requested:
                 return

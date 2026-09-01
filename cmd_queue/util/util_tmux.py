@@ -258,12 +258,9 @@ class tmux:
         print(f'Watching {label}.')
         import rich
 
-        rich.print(
-            rf'[bold]Press \[a][/bold] to attach to monitor session ({session_name})'
-        )
-        rich.print(
-            r'[bold]Press \[q][/bold] to stop watching (queue keeps running).'
-        )
+        from cmd_queue.monitor_tips import tips_renderable
+
+        rich.print(tips_renderable(session_name, title=f'Watching {label}'))
         print(f'Manual reattach anytime from another shell:\n{attach_cmd}')
 
         fd = sys.stdin.fileno()
@@ -295,6 +292,13 @@ class tmux:
                     finally:
                         # Re-enter cbreak when the user detaches back.
                         tty.setcbreak(fd)
+                elif ch in ('h', 'H', '?'):
+                    # The banner scrolls away behind job output; re-printing is
+                    # the whole feature on a plain live display, which has no
+                    # modal to open.
+                    rich.print(
+                        tips_renderable(session_name, title=f'Watching {label}')
+                    )
                 elif ch in ('q', 'Q', 'd', 'D'):
                     return
                 elif ch == '\x03':  # Ctrl-C

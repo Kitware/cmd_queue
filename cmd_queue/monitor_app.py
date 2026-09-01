@@ -128,6 +128,59 @@ class ConfirmKillScreen(ModalScreen):  # type: ignore[misc]  # ty: ignore[unsupp
         self.dismiss(False)
 
 
+class MonitoringTipsScreen(ModalScreen):  # type: ignore[misc]  # ty: ignore[unsupported-base]
+    """Modal listing what the reader can do from where they are.
+
+    The tips differ inside and outside tmux, which is the point -- see
+    :mod:`cmd_queue.monitor_tips`.
+    """
+
+    CSS = """
+    MonitoringTipsScreen {
+        align: center middle;
+    }
+    #tips-dialog {
+        padding: 1 2;
+        width: 78;
+        max-height: 80%;
+        border: double $accent;
+        background: $surface;
+    }
+    """
+
+    def __init__(
+        self,
+        attach_session: Optional[str] = None,
+        manifest_path: Optional[Any] = None,
+        has_tmux_workers: bool = True,
+    ) -> None:
+        super().__init__()
+        self.attach_session = attach_session
+        self.manifest_path = manifest_path
+        self.has_tmux_workers = has_tmux_workers
+
+    def compose(self) -> ComposeResult:
+        from cmd_queue.monitor_tips import tips_renderable
+
+        yield Static(
+            tips_renderable(
+                self.attach_session,
+                self.manifest_path,
+                has_tmux_workers=self.has_tmux_workers,
+            ),
+            id='tips-dialog',
+        )
+
+    def on_mount(self) -> None:
+        # Any of the three, because a reader who opened this by pressing a key
+        # will try whichever one they think of first.
+        for key in ('h', 'escape', 'q'):
+            self.bind(key, 'close_tips', description='Close')
+
+    def action_close_tips(self) -> None:
+        self.dismiss(None)
+
+
 class CmdQueueMonitorApp(App):  # type: ignore[misc]  # ty: ignore[unsupported-base]
     """Textual app used by the tmux monitor.
 
@@ -160,6 +213,8 @@ class CmdQueueMonitorApp(App):  # type: ignore[misc]  # ty: ignore[unsupported-b
         table_fn: MonitorTableFn,
         kill_fn: Optional[Callable[[], Any]] = None,
         attach_session: Optional[str] = None,
+        manifest_path: Optional[Any] = None,
+        has_tmux_workers: bool = True,
         **kwargs: Any,
     ) -> None:
         if not TEXTUAL_AVAILABLE:
@@ -169,6 +224,10 @@ class CmdQueueMonitorApp(App):  # type: ignore[misc]  # ty: ignore[unsupported-b
         self.kill_fn = kill_fn
         self.graceful_exit = False
         self.attach_session = attach_session
+        # Context for the tips panel. Defaulted so existing callers -- which
+        # pass positionally -- keep working unchanged.
+        self.manifest_path = manifest_path
+        self.has_tmux_workers = has_tmux_workers
         self.attach_requested = False
         self.title = 'Command Queue'
         self.sub_title = 'Monitor'
@@ -231,13 +290,18 @@ class CmdQueueMonitorApp(App):  # type: ignore[misc]  # ty: ignore[unsupported-b
             self.bind('k', 'kill_jobs', description='Kill jobs')
         if self.attach_session is not None:
             self.bind('a', 'attach_monitor', description='Attach monitor')
+        self.bind('h', 'show_tips', description='Tips')
 
     def _help_text(self) -> Text:
         parts = ['[q] quit']
         if self.kill_fn is not None:
             parts.append('[k] kill jobs')
         if self.attach_session is not None:
-            parts.append(f'[a] attach {self.attach_session}')
+            from cmd_queue.monitor_tips import inside_tmux
+
+            verb = 'switch to' if inside_tmux() else 'attach'
+            parts.append(f'[a] {verb} {self.attach_session}')
+        parts.append('[h] tips')
         return Text('   '.join(parts), style='dim')
 
     def action_quit(self) -> None:
@@ -252,6 +316,13 @@ class CmdQueueMonitorApp(App):  # type: ignore[misc]  # ty: ignore[unsupported-b
                 self.exit()
 
         self.push_screen(ConfirmKillScreen(), _on_confirmed)
+
+    def action_show_tips(self) -> None:
+        self.push_screen(
+            MonitoringTipsScreen(
+                self.attach_session, self.manifest_path, self.has_tmux_workers
+            )
+        )
 
     def action_attach_monitor(self) -> None:
         # The actual tmux attach has to happen *after* the textual app
