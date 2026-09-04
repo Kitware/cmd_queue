@@ -7,6 +7,34 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## Version 0.3.3 - Unreleased
 
+### The CLI takes a command the way bash does
+
+Everything after the first bare `--` on a `cmd_queue submit` line is now the
+job, and it is taken off the command line before the parser runs. Three
+things follow:
+
+* A job may carry arguments that collide with this CLI's own.
+  `cmd_queue submit q -- python -m thing --workers 99` queues `--workers 99`
+  for the job instead of failing on it.
+* `--jobname` and `--` can be used together. They could not be on Python
+  3.13, where argparse rejected `--jobname X -- cmd`, and where a positional
+  with `nargs='*'` overwrote a `--command=...` value with an empty list --
+  the command was silently dropped and an empty job was queued.
+* The arguments are rejoined with shell quoting, so the worker runs the argv
+  that was typed. A single argument is used verbatim, so the documented
+  `cmd_queue submit q -- 'cowsay MOO && sleep 1'` runs a bash line rather
+  than being quoted whole into `command not found`.
+
+The queue name may still follow the `--` (`submit --jobname j -- q echo hi`),
+as the tests write it.
+
+### `cmd_queue run` reports failure in its exit code
+
+It returns 1 when any job in the queue failed, and warns when the queue was
+empty. It previously exited 0 after printing `Queue complete: FAILED`, so
+anything scripted on top had to parse the monitor's output. `python -m
+cmd_queue` now exits with that status too.
+
 ### The textual monitor is opt-in
 
 `with_textual` now defaults to `False` everywhere it had defaulted to
