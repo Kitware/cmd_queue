@@ -13,10 +13,9 @@ For help run:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Callable, Sequence
+from typing import TYPE_CHECKING, Any, Callable, NoReturn, Sequence
 
 import kwconf as kw
-import rich
 import ubelt as ub
 
 __todo__ = """
@@ -110,6 +109,22 @@ def _split_command_tail(
     return argv[:index], argv[index + 1:]
 
 
+def _fail(message: str) -> NoReturn:
+    """Report a user error the way a CLI should: one line, no traceback."""
+    import sys
+
+    print(f'error: {message}', file=sys.stderr)
+    raise SystemExit(2)
+
+
+def _known_queue_names(dpath: Any) -> 'list[str]':
+    """Names of the queues that exist under ``dpath``."""
+    return sorted(
+        p.name[: -len('.cmd_queue.json')]
+        for p in ub.Path(dpath).glob('*.cmd_queue.json')
+    )
+
+
 def _reconstruct_bash(command: 'str | Sequence[str] | None') -> str:
     """Rebuild the bash line a user meant from the argv they typed.
 
@@ -193,6 +208,33 @@ class CommonConfig(kw.Config):
             str(config['qname']) + '.cmd_queue.json'
         )
 
+    def read_queue_rows(config) -> 'list[dict]':
+        """The queue's rows, or a usable error if it does not exist yet."""
+        import json
+
+        if not config['qname']:
+            _fail(
+                'no queue name was given. Usage: cmd_queue '
+                f'{getattr(config, "__command__", "<action>")} <queue>'
+            )
+        fpath = config.cli_queue_fpath()
+        if not fpath.exists():
+            known = _known_queue_names(config.cli_queue_dpath())
+            hint = f'create it with: cmd_queue new {config["qname"]}'
+            if known:
+                shown = ', '.join(known[:8])
+                if len(known) > 8:
+                    shown += f', ... ({len(known)} total, see cmd_queue list)'
+                hint += '\nexisting queues: ' + shown
+            _fail(f'no queue named {config["qname"]!r}. {hint}')
+        try:
+            return json.loads(fpath.read_text())
+        except json.JSONDecodeError as ex:
+            _fail(
+                f'queue file {fpath} is not readable JSON ({ex}). '
+                f'Start over with: cmd_queue new {config["qname"]}'
+            )
+
     @classmethod
     def main(
         cls, argv: Sequence[str] | str | int | None = 1, **kwargs: Any
@@ -204,7 +246,14 @@ class CommonConfig(kw.Config):
         config = cls.cli(
             argv=argv, data=kwargs, strict=True, special_options=True
         )
-        if config.verbose:
+        if config.verbose >= 2:
+            # Dumping the parsed config on every invocation buried the output
+            # a script actually cares about, and cost more than the work: it
+            # reaches ub.urepr, which imports numpy, which was 40% of the
+            # runtime of `cmd_queue submit`. It is debugging output, so it
+            # lives at --verbose=2 now.
+            import rich
+
             # ub.urepr's return type is unioned with a tuple form for
             # the json branch; the str cast is always-safe here.
             rich.print('config = ' + str(ub.urepr(config, nl=1)))
@@ -230,8 +279,6 @@ class CommonShowRun(CommonConfig):
     )
 
     def _build_queue(config) -> 'cmd_queue.Queue':
-        import json
-
         import cmd_queue
 
         queue = cmd_queue.Queue.create(
@@ -241,8 +288,9 @@ class CommonShowRun(CommonConfig):
             gpus=config['gpus'],
         )
         # Run a new CLI queue
-        data = json.loads(config.cli_queue_fpath().read_text())
-        print('data = {}'.format(ub.urepr(data, nl=1)))
+        data = config.read_queue_rows()
+        if config.verbose >= 2:
+            print('data = {}'.format(ub.urepr(data, nl=1)))
         row = None
         try:
             for row in data:
@@ -255,12 +303,13 @@ class CommonShowRun(CommonConfig):
                     bash_command = _reconstruct_bash(row['command'])
                     # ``ub.udict.__and__`` accepts an iterable of keys.
                     submitkw = ub.udict(row) & {'name', 'depends', 'worker'}  # ty: ignore[unsupported-operator]
-                    print('\n\n\n')
-                    print(f'submitkw={submitkw}')
-                    print(
-                        'bash_command = {}'.format(ub.urepr(bash_command, nl=1))
-                    )
-                    print('\n\n\n')
+                    if config.verbose >= 2:
+                        print(f'submitkw={submitkw}')
+                        print(
+                            'bash_command = {}'.format(
+                                ub.urepr(bash_command, nl=1)
+                            )
+                        )
                     queue.submit(bash_command, log=False, **submitkw)
         except Exception:
             print('row = {}'.format(ub.urepr(row, nl=1)))
@@ -408,20 +457,49 @@ class CmdQueueCLI(kw.ModalCLI):
 
         __command__ = 'cleanup'
 
-        def run(config) -> None:
+        def run(config) -> int:
+            """
+            Kill cmd_queue's tmux sessions. With a queue name, only that
+            queue's; with none, every one this tool owns. Sessions belonging
+            to anything else are never touched, and are not listed either --
+            printing every tmux session on the box made it hard to see what
+            was about to be killed.
+            """
             from cmd_queue.util.util_tmux import tmux
 
             sessions = tmux.list_sessions()
-            print('sessions = {}'.format(ub.urepr(sessions, nl=1)))
+            session_ids = _cmd_queue_tmux_session_ids(sessions)
 
-            # Cleanup worker sessions and detached monitor sessions.
-            sessions_ids = _cmd_queue_tmux_session_ids(sessions)
-            print('sessions_ids = {}'.format(ub.urepr(sessions_ids, nl=1)))
+            qname = config['qname']
+            if qname:
+                session_ids = [
+                    sid
+                    for sid in session_ids
+                    if sid.startswith(
+                        (f'cmdq_{qname}_', f'cmdq-monitor-{qname}_')
+                    )
+                ]
+
+            scope = f'queue {qname!r}' if qname else 'all queues'
+            if not session_ids:
+                if config.verbose:
+                    print(f'no cmd_queue tmux sessions for {scope}')
+                return 0
+
+            print(f'cmd_queue tmux sessions for {scope}:')
+            for sid in session_ids:
+                print(f'    {sid}')
+
             from rich import prompt
 
-            if config.yes or prompt.Confirm.ask('Do you want to kill these?'):
-                for session_id in sessions_ids:
-                    tmux.kill_session(session_id)
+            if config.yes or prompt.Confirm.ask(
+                f'Kill {len(session_ids)} session(s)?'
+            ):
+                for session_id in session_ids:
+                    tmux.kill_session(session_id, verbose=0)
+                if config.verbose:
+                    print(f'killed {len(session_ids)} session(s)')
+            return 0
 
     class run(CommonShowRun):
         """
@@ -442,6 +520,8 @@ class CmdQueueCLI(kw.ModalCLI):
             except Exception:  # noqa: BLE001
                 return 0
             if not state.get('total', 0):
+                import rich
+
                 rich.print(
                     '[yellow]warning[/yellow]: the queue was empty; nothing ran'
                 )
@@ -520,6 +600,8 @@ class CmdQueueCLI(kw.ModalCLI):
                     )
                 manifest_path = mm.resolve_manifest(target)
             if config.verbose:
+                import rich
+
                 rich.print(
                     f'Loading monitor manifest from [bold]{manifest_path}[/bold]'
                 )
@@ -659,21 +741,41 @@ class CmdQueueCLI(kw.ModalCLI):
                 # only fires when it found no queue name of its own.
                 config['qname'] = command.pop(0)
             if not command:
-                raise ValueError(
+                _fail(
                     'submit was given no command. Write it after a `--`, '
                     'e.g. cmd_queue submit myqueue --jobname foo -- '
                     'bash -c "echo hi"'
                 )
 
-            if config.verbose:
-                # The job's argv never reaches the parsed config, so show what
-                # was actually queued rather than the empty field above.
-                rich.print(
-                    'queued command = ' + repr(_reconstruct_bash(command))
-                )
-
             # Run a new CLI queue
-            data = json.loads(config.cli_queue_fpath().read_text())
+            data = config.read_queue_rows()
+
+            # Catch the two mistakes that are cheap to see here and expensive
+            # to see later: `run` would otherwise report them from inside the
+            # queue builder, long after the submit that caused them.
+            known_names = [
+                row['name']
+                for row in data
+                if row.get('type') == 'command' and row.get('name')
+            ]
+            if config.jobname and config.jobname in known_names:
+                _fail(
+                    f'queue {config["qname"]!r} already has a job named '
+                    f'{config.jobname!r}'
+                )
+            if config.depends:
+                unknown = [d for d in config.depends if d not in known_names]
+                if unknown:
+                    hint = (
+                        'known jobs: ' + ', '.join(known_names)
+                        if known_names
+                        else 'the queue has no named jobs yet'
+                    )
+                    _fail(
+                        f'cannot depend on {unknown}: {hint}. A job can only '
+                        'depend on one submitted before it.'
+                    )
+
             row = {'type': 'command', 'command': command}
             if config.jobname:
                 row['name'] = config.jobname
@@ -683,6 +785,16 @@ class CmdQueueCLI(kw.ModalCLI):
                 row['worker'] = config.worker
             data.append(row)
             config.cli_queue_fpath().write_text(json.dumps(data))
+
+            if config.verbose:
+                # The job's argv never reaches the parsed config, so show what
+                # was actually queued rather than the empty field above. Plain
+                # print, not rich: this is one unmarked-up line on the hot
+                # path, and importing rich for it costs more than the rest of
+                # the submit put together. After the write, so a rejected
+                # submit never claims to have queued anything.
+                label = config.jobname or 'job'
+                print(f'queued {label}: {_reconstruct_bash(command)}')
 
     class new(CommonConfig):
         """
@@ -703,6 +815,27 @@ class CmdQueueCLI(kw.ModalCLI):
             config = config
             config.cli_queue_fpath().parent.ensuredir()
 
+            if not config['qname']:
+                _fail('no queue name was given. Usage: cmd_queue new <queue>')
+            fpath = config.cli_queue_fpath()
+            if config.verbose and fpath.exists():
+                # `new` replaces; say so rather than discarding work silently.
+                try:
+                    previous = len(
+                        [
+                            row
+                            for row in json.loads(fpath.read_text())
+                            if row.get('type') == 'command'
+                        ]
+                    )
+                except Exception:  # noqa: BLE001
+                    previous = 0
+                if previous:
+                    print(
+                        f'replacing queue {config["qname"]!r} '
+                        f'({previous} job(s) discarded)'
+                    )
+
             if config.header is not None:
                 data.append({'type': 'header', 'header': config.header})
 
@@ -715,12 +848,40 @@ class CmdQueueCLI(kw.ModalCLI):
 
         __command__ = 'list'
 
-        def run(config) -> None:
-            print(
-                ub.urepr(
-                    list(config.cli_queue_dpath().glob('*.cmd_queue.json'))
+        def run(config) -> int:
+            """
+            One line per queue: how many jobs it holds and when it last
+            changed. It used to print a list of paths, which answered none of
+            the questions someone runs `list` to ask.
+            """
+            import datetime as datetime_mod
+            import json
+
+            rows = []
+            for fpath in config.cli_queue_dpath().glob('*.cmd_queue.json'):
+                name = fpath.name[: -len('.cmd_queue.json')]
+                try:
+                    data = json.loads(fpath.read_text())
+                except Exception:  # noqa: BLE001
+                    rows.append((0.0, name, '?', 'unreadable'))
+                    continue
+                njobs = len([r for r in data if r.get('type') == 'command'])
+                mtime = fpath.stat().st_mtime
+                when = datetime_mod.datetime.fromtimestamp(mtime).strftime(
+                    '%Y-%m-%d %H:%M'
                 )
-            )
+                rows.append((mtime, name, str(njobs), when))
+
+            if not rows:
+                print(f'no queues in {config.cli_queue_dpath()}')
+                return 0
+
+            rows.sort(reverse=True)
+            width = max(len(r[1]) for r in rows)
+            print(f'{"queue".ljust(width)}  jobs  modified')
+            for _, name, njobs, when in rows:
+                print(f'{name.ljust(width)}  {njobs.rjust(4)}  {when}')
+            return 0
 
 
 def main(argv: Sequence[str] | str | None = None, **kwargs: Any) -> Any:

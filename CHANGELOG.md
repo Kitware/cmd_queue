@@ -28,6 +28,31 @@ things follow:
 The queue name may still follow the `--` (`submit --jobname j -- q echo hi`),
 as the tests write it.
 
+### The CLI says less, says it better, and starts faster
+
+* **Quiet by default.** Every invocation used to dump the parsed config, and
+  `run` added the whole queue as JSON plus a `submitkw=` and `bash_command=`
+  block per job: measured on an eight-job queue, 99 lines of debugging output
+  before the queue said anything about itself, and one line after. That
+  output now lives at `--verbose=2`. `submit` prints one line naming what it
+  queued.
+* **Faster because of it.** The config dump reaches `ub.urepr`, which imports
+  numpy; `rich` was imported at module load for a handful of prints. Neither
+  happens on the hot path now, and `cmd_queue submit` went from 153ms to
+  93ms, a 39% cut, measured on the same machine and queue.
+* **Mistakes are caught where they are made.** Submitting to a queue that
+  does not exist names the queue and prints `cmd_queue new <name>` (with the
+  queues that do exist); a duplicate job name and a `--depends` on a job that
+  was never submitted are refused by `submit` rather than by `run` much
+  later; a rejected submit no longer claims to have queued anything. These
+  report one line and exit 2 instead of raising a traceback.
+* **`new` says when it replaces a queue** that still had jobs in it.
+* **`cleanup` takes an optional queue name** and kills only that queue's
+  sessions. It also lists what it is about to kill instead of dumping every
+  tmux session on the machine, including ones it will not touch.
+* **`list` reports queues, job counts and modification times**, newest
+  first, rather than a list of file paths.
+
 ### Jobs can name the tmux session they run in
 
 `submit(..., worker='<name>')`, or `--worker <name>` on the CLI, is a
