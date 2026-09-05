@@ -221,3 +221,36 @@ def test_sbatch_boolean_flags_render_cleanly():
         if a in ('--hold"', '--requeue"')
     ), sbatch_args
     assert '--hold"' not in sbatch_args and '--requeue"' not in sbatch_args
+
+
+def test_a_failed_sbatch_still_leaves_readable_jobids():
+    """
+    sbatch that refuses a job (an unsatisfiable --gres, say) sets no variable.
+    Writing `$VAR` bare produced `"JOB_052": ,` -- a jobids file that could not
+    be parsed at all, so one rejected job took the monitor down for the whole
+    queue with a JSONDecodeError at a character offset.
+    """
+    import json
+    import subprocess
+
+    from cmd_queue.backends.slurm import SlurmQueue
+
+    queue = SlurmQueue(name='jobid-json')
+    queue.submit('true', name='a')
+    queue.submit('true', name='b')
+    text = queue.finalize_text()
+    assert ':-null}' in text, 'the dump must default an unset job id'
+
+    # Run just the dump line with one variable set and one not, the way a
+    # half-refused submission leaves the shell.
+    dump = [line for line in text.splitlines() if '.jobids.json' in line]
+    assert dump, 'the queue should write a jobids file'
+    queue.jobid_fpath.parent.mkdir(parents=True, exist_ok=True)
+    script = 'JOB_000=12345\n' + '\n'.join(
+        line for line in text.splitlines()
+        if 'printf' in line or ':-null}' in line or '.jobids.json' in line
+    )
+    subprocess.run(['bash', '-c', script], check=True)
+    written = json.loads(queue.jobid_fpath.read_text())
+    assert written['JOB_000'] == 12345
+    assert written['JOB_001'] is None, 'an unsubmitted job reads as null'

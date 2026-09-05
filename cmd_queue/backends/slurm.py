@@ -816,8 +816,15 @@ class SlurmQueue(base_queue.Queue):
             # allow us to track them in the monitor.
             from cmd_queue.util import util_bash
 
+            # `${VAR:-null}`, not `$VAR`: an sbatch that fails submits no job
+            # and leaves its variable empty, and a bare `$VAR` then writes
+            # `"JOB_052": ,` -- a file that cannot be parsed at all. One
+            # rejected job (an unsatisfiable --gres, say) would take down the
+            # monitor for the whole queue with a JSONDecodeError pointing at a
+            # character offset. `null` keeps the file readable and says which
+            # jobs never made it.
             json_fmt_parts = [
-                (job_varname, '%s', '$' + job_varname)
+                (job_varname, '%s', '${' + job_varname + ':-null}')
                 for job_varname in self.jobname_to_varname.values()
             ]
             self.jobid_fpath = self.fpath.augment(ext='.jobids.json')
@@ -1056,13 +1063,33 @@ class SlurmQueue(base_queue.Queue):
 
                 if not self.jobid_fpath.exists():
                     raise UnableToMonitor
-                jobid_lut = json.loads(self.jobid_fpath.read_text())
+                try:
+                    jobid_lut = json.loads(self.jobid_fpath.read_text())
+                except json.JSONDecodeError as ex:
+                    # Older queues, or a partially written file.
+                    print(f'ERROR: {self.jobid_fpath} is not readable JSON '
+                          f'({ex}); the monitor cannot follow this queue')
+                    raise UnableToMonitor from ex
+                unsubmitted = [
+                    varname
+                    for varname, job_id in jobid_lut.items()
+                    if job_id in (None, '')
+                ]
+                if unsubmitted:
+                    # sbatch refused these. Say so here: the alternative is a
+                    # queue that appears to run with silently missing work.
+                    print(
+                        f'ERROR: {len(unsubmitted)} of {len(jobid_lut)} jobs '
+                        'were never submitted (sbatch returned no job id): '
+                        + ', '.join(unsubmitted[:8])
+                        + (' ...' if len(unsubmitted) > 8 else '')
+                    )
                 job_status_table = [
                     {
                         'job_varname': job_varname,
                         'job_id': job_id,
-                        'status': 'unknown',
-                        'needs_update': True,
+                        'status': 'unknown' if job_id else 'not-submitted',
+                        'needs_update': bool(job_id),
                     }
                     for job_varname, job_id in jobid_lut.items()
                 ]

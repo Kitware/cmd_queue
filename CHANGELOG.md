@@ -28,6 +28,16 @@ things follow:
 The queue name may still follow the `--` (`submit --jobname j -- q echo hi`),
 as the tests write it.
 
+### A refused sbatch no longer breaks the whole queue's monitor
+
+The slurm backend dumped its job-id map with a bare `$JOB_052`. An sbatch
+that refuses a job -- an unsatisfiable `--gres`, a bad partition -- sets no
+variable, so the file came out as `"JOB_052": ,` and could not be parsed at
+all: one rejected job took the monitor down for every job in the queue, with
+a `JSONDecodeError` naming a character offset. The dump now defaults to
+`null`, so the file stays readable, unsubmitted jobs show as `not-submitted`
+rather than `unknown`, and the queue says how many never made it and which.
+
 ### The CLI says less, says it better, and starts faster
 
 * **Quiet by default.** Every invocation used to dump the parsed config, and
