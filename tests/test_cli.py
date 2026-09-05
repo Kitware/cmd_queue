@@ -150,3 +150,35 @@ def test_cli_run_reports_failure_in_its_exit_code():
     )
     info = ub.cmd('bash test_script.sh', cwd=dpath, verbose=3)
     assert info.returncode == 0
+
+
+def test_cli_worker_names_the_tmux_session():
+    """
+    ``--worker`` puts a job in a tmux session named for it, so `C-b s` lists
+    work by name instead of by worker index.
+    """
+
+    import ubelt as ub
+
+    dpath = ub.Path.appdir('cmd_queue/tests/tests_cli_worker').ensuredir()
+
+    fpath = dpath / 'test_script.sh'
+    fpath.write_text(
+        ub.codeblock(
+            r"""
+            set -e
+            cmd_queue new worker_queue
+            cmd_queue submit worker_queue --jobname sri --worker sri -- true
+            cmd_queue submit worker_queue --jobname umd --worker umd -- true
+            cmd_queue submit worker_queue --jobname anon -- true
+            cmd_queue show worker_queue --backend=tmux --workers=1
+            """
+        )
+    )
+    info = ub.cmd('bash test_script.sh', cwd=dpath, verbose=3)
+    info.check_returncode()
+    out = info.stdout
+    assert 'cmdq_worker_queue_sri' in out
+    assert 'cmdq_worker_queue_umd' in out
+    # the unnamed job keeps a numbered worker
+    assert 'cmdq_worker_queue_000' in out

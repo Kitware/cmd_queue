@@ -28,6 +28,25 @@ things follow:
 The queue name may still follow the `--` (`submit --jobname j -- q echo hi`),
 as the tests write it.
 
+### Jobs can name the tmux session they run in
+
+`submit(..., worker='<name>')`, or `--worker <name>` on the CLI, is a
+constraint on placement: every job carrying that name runs in one tmux
+session named for it -- `cmdq_<queue>_<name>` rather than
+`cmdq_<queue>_<NNN>` -- in submission order, whatever `--workers` says.
+Named workers are in addition to `--workers`, which sizes the pool the
+unnamed jobs are spread across, so asking for a name never competes with
+another job for a slot. `C-b s` and the monitor then list work by name.
+
+Where the constraint cannot be honoured exactly, the queue refuses to build
+rather than placing a job elsewhere or renaming a session: two names inside
+one dependency chain, a name whose jobs a cross-worker dependency would
+split across execution ranks, a name that could impersonate a numbered
+worker (`000`) or is not a safe session token. `size=1` no longer collapses
+named workers together.
+
+Other backends accept the argument and ignore it.
+
 ### `cmd_queue run` reports failure in its exit code
 
 It returns 1 when any job in the queue failed, and warns when the queue was

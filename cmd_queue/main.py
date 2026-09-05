@@ -254,7 +254,7 @@ class CommonShowRun(CommonConfig):
                 elif row['type'] == 'command':
                     bash_command = _reconstruct_bash(row['command'])
                     # ``ub.udict.__and__`` accepts an iterable of keys.
-                    submitkw = ub.udict(row) & {'name', 'depends'}  # ty: ignore[unsupported-operator]
+                    submitkw = ub.udict(row) & {'name', 'depends', 'worker'}  # ty: ignore[unsupported-operator]
                     print('\n\n\n')
                     print(f'submitkw={submitkw}')
                     print(
@@ -565,6 +565,19 @@ class CmdQueueCLI(kw.ModalCLI):
         depends = kw.Value(
             None, parser='csv', help='comma separated jobnames to depend on'
         )
+        worker = kw.Value(
+            None,
+            help=ub.paragraph(
+                """
+            Name of the worker to run this job in (tmux backend only). Jobs
+            sharing a worker name run in that one tmux session, in submission
+            order, and the session is named for it -- `cmdq_<queue>_<worker>`
+            rather than `cmdq_<queue>_<NNN>` -- so `C-b s` lists work by name.
+            Named workers are in addition to `--workers`, which sizes the pool
+            the unnamed jobs are spread across. Other backends ignore it.
+            """
+            ),
+        )
 
         command = kw.Value(
             None,
@@ -666,6 +679,8 @@ class CmdQueueCLI(kw.ModalCLI):
                 row['name'] = config.jobname
             if config.depends:
                 row['depends'] = config.depends
+            if config.worker:
+                row['worker'] = config.worker
             data.append(row)
             config.cli_queue_fpath().write_text(json.dumps(data))
 

@@ -25,6 +25,10 @@ class Job(ub.NiceRepr):
     # counts; treated as bool elsewhere via truthiness.
     bookkeeper: int = 0
     tags: Any = None
+    # Name of the worker this job asks to run in. Only the tmux backend acts
+    # on it (jobs sharing a name share one named tmux session); the others
+    # ignore it.
+    worker: Optional[str] = None
     log: bool = False
     log_fpath: Any = None
     pass_fpath: Any = None

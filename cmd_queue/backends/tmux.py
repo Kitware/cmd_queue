@@ -267,10 +267,23 @@ class TMUXMultiQueue(base_queue.Queue):
         """
         return bool(ub.find_exe('tmux'))
 
-    def _new_workers(self, start: int = 0) -> List[SerialQueue]:
+    def _new_workers(
+        self, start: int = 0, labels: Optional[List[Optional[str]]] = None
+    ) -> List[SerialQueue]:
+        """Build the per-worker serial queues.
+
+        Args:
+            start: index the unnamed workers are numbered from.
+            labels: one entry per worker. A string names that worker -- its
+                tmux session becomes ``cmdq_<queue>_<label>`` instead of
+                ``cmdq_<queue>_<NNN>`` -- and ``None`` leaves it numbered.
+                Defaults to ``self.size`` numbered workers.
+        """
         import itertools as it
 
-        per_worker_environs = [self.environ] * self.size
+        if labels is None:
+            labels = [None] * self.size
+        per_worker_environs = [self.environ] * len(labels)
         if self.gpus:
             # TODO: more sophisticated GPU policy?
             per_worker_environs = [
@@ -283,17 +296,22 @@ class TMUXMultiQueue(base_queue.Queue):
                 for cvd, e in zip(it.cycle(self.gpus), per_worker_environs)
             ]
 
-        workers = [
-            SerialQueue(
-                name='{}{}_{:03d}'.format(
-                    self._tmux_session_prefix, self.name, worker_idx
-                ),
-                rootid=self.rootid,
-                dpath=self.dpath,
-                environ=e,
+        workers = []
+        for offset, (label, e) in enumerate(zip(labels, per_worker_environs)):
+            if label is None:
+                suffix = '{:03d}'.format(start + offset)
+            else:
+                suffix = str(label)
+            workers.append(
+                SerialQueue(
+                    name='{}{}_{}'.format(
+                        self._tmux_session_prefix, self.name, suffix
+                    ),
+                    rootid=self.rootid,
+                    dpath=self.dpath,
+                    environ=e,
+                )
             )
-            for worker_idx, e in enumerate(per_worker_environs, start=start)
-        ]
         return workers
 
     def __nice__(self) -> str:
@@ -525,6 +543,7 @@ class TMUXMultiQueue(base_queue.Queue):
         # Ranks will execute sequentially, members within the
         # rank *might* be run in parallel
         ranked_job_groups = []
+        ranked_label_groups = []
         for rank, group in sorted(rankings.items()):
             subgraph = graph.subgraph(group)
             # Only things that can run in parallel are disconnected components
@@ -533,19 +552,56 @@ class TMUXMultiQueue(base_queue.Queue):
                 sub_subgraph = subgraph.subgraph(wcc)
                 wcc_order = list(nx.topological_sort(sub_subgraph))
                 parallel_groups.append(wcc_order)
+
+            # A job may ask for a named worker. The unit that can be placed is
+            # the connected component, not the job: everything in a component
+            # depends on something else in it, and this backend keeps a
+            # component in one worker because it has no way to order across
+            # workers within a rank. So a component inherits the name its jobs
+            # asked for, and asking for two different ones in the same
+            # dependency chain is a contradiction rather than a preference.
+            labeled_groups: Dict[str, List[Any]] = {}
+            free_groups = []
+            for wcc_order in parallel_groups:
+                wanted = {
+                    w
+                    for w in (
+                        getattr(graph.nodes[n]['job'], 'worker', None)
+                        for n in wcc_order
+                    )
+                    if w
+                }
+                if len(wanted) > 1:
+                    raise ValueError(
+                        'jobs that depend on each other asked for different '
+                        'workers: {}'.format(sorted(wanted))
+                    )
+                if wanted:
+                    labeled_groups.setdefault(wanted.pop(), []).append(
+                        wcc_order
+                    )
+                else:
+                    free_groups.append(wcc_order)
+
             # Ranked bins
             # Solve a bin packing problem to partition these into self.size groups
             from cmd_queue.util.util_algo import balanced_number_partitioning
 
             # Weighting by job heaviness would help here.
-            group_weights = list(map(len, parallel_groups))
+            group_weights = list(map(len, free_groups))
             groupxs = balanced_number_partitioning(
                 group_weights, num_parts=self.size
             )
-            rank_groups = [
-                list(ub.take(parallel_groups, gxs)) for gxs in groupxs
-            ]
-            rank_groups = [g for g in rank_groups if len(g)]
+            rank_groups = [list(ub.take(free_groups, gxs)) for gxs in groupxs]
+            rank_labels: List[Optional[str]] = [None] * len(rank_groups)
+            # Named workers are additional to `size`: asking for one is a
+            # statement about where a job runs, not about how wide the queue is.
+            for label, groups in labeled_groups.items():
+                rank_groups.append(groups)
+                rank_labels.append(label)
+            keep = [idx for idx, g in enumerate(rank_groups) if len(g)]
+            rank_labels = [rank_labels[idx] for idx in keep]
+            rank_groups = [rank_groups[idx] for idx in keep]
 
             # Reorder each group to better agree with submission order
             rank_jobs = []
@@ -562,21 +618,49 @@ class TMUXMultiQueue(base_queue.Queue):
                 ]
                 rank_jobs.append(final_queue_jobs)
             ranked_job_groups.append(rank_jobs)
+            ranked_label_groups.append(rank_labels)
 
-        if self.size == 1:
+        any_named = any(
+            label for labels in ranked_label_groups for label in labels
+        )
+        if self.size == 1 and not any_named:
             # If we can only execute one command at a time we dont need to
             # split up the ranks, which means we dont need semaphores.
             serial_groups = []
             for rank_jobs in ranked_job_groups:
                 serial_groups.extend(list(ub.flatten(rank_jobs)))
             ranked_job_groups = [[serial_groups]]
+            ranked_label_groups = [[None]]
 
         queue_workers = []
+        used_worker_names: set = set()
         flag_dpath = self.dpath / 'semaphores'
         prev_rank_flag_fpaths = None
-        for rank, rank_jobs in enumerate(ranked_job_groups):
+        for rank, (rank_jobs, rank_labels) in enumerate(
+            zip(ranked_job_groups, ranked_label_groups)
+        ):
+            # A named worker is a CONSTRAINT: the name you gave is the session
+            # your jobs run in, all of them, in submission order. Ranks get
+            # fresh workers, so a name appearing in two ranks would need two
+            # sessions and could only be honoured by renaming one of them.
+            # Refuse instead -- a guarantee that quietly renames itself is not
+            # one. This can only happen when a dependency on another worker
+            # splits the named worker's own jobs across a rank boundary.
+            repeated = sorted(
+                {la for la in rank_labels if la and la in used_worker_names}
+            )
+            if repeated:
+                raise ValueError(
+                    'worker {} cannot be one session: its jobs are split '
+                    'across execution ranks by a dependency on another '
+                    'worker. Submit them without a worker name, or move the '
+                    'dependency into the same worker.'.format(repeated)
+                )
+            used_worker_names.update(la for la in rank_labels if la)
             # Hack, abuse init workers each time to construct workers
-            workers = self._new_workers(start=len(queue_workers))
+            workers = self._new_workers(
+                start=len(queue_workers), labels=rank_labels
+            )
             rank_workers = []
             for worker, jobs in zip(workers, rank_jobs):
                 # Add a dummy job to wait for dependencies of this linear queue
