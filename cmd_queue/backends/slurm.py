@@ -1001,6 +1001,11 @@ class SlurmQueue(base_queue.Queue):
         """
         Monitor progress until the jobs are done.
 
+        Cancelled jobs count as failures. Jobs cancelled to clear an
+        unsatisfiable dependency count as skipped when this monitor issued
+        the cancellation or Slurm retains ``DependencyNeverSatisfied`` as
+        the reason. A cancellation with no such evidence counts as failed.
+
         Owns post-run cleanup so that whether the monitor runs inline or
         in a separate process (tmux monitor backend, ``cmd_queue
         monitor`` CLI), the same finalization happens.
@@ -1050,6 +1055,7 @@ class SlurmQueue(base_queue.Queue):
         )
 
         jobid_history = set()
+        dependency_cancellations = set()
 
         num_at_start = None
 
@@ -1100,11 +1106,12 @@ class SlurmQueue(base_queue.Queue):
             import rich
 
             assert job_status_table is not None
-            # Terminal slurm states (besides COMPLETED/CANCELLED) that mean the
+            # Terminal slurm states (besides COMPLETED) that mean the
             # job is done and failed -- treat them as terminal so the monitor
             # neither hangs waiting nor mislabels them. ``str.startswith`` takes a
             # tuple of prefixes.
             TERMINAL_FAIL = (
+                'CANCELLED',
                 'FAILED',
                 'TIMEOUT',
                 'NODE_FAIL',
@@ -1148,7 +1155,10 @@ class SlurmQueue(base_queue.Queue):
                         rich.print(f'[green] Completed job: {name}')
                         row['status'] = 'passed'
                         row['needs_update'] = False
-                    elif state.startswith('CANCELLED'):
+                    elif state.startswith('CANCELLED') and (
+                        str(job_id) in dependency_cancellations
+                        or info.get('Reason') == 'DependencyNeverSatisfied'
+                    ):
                         rich.print(f'[yellow] Skip job: {name}')
                         row['status'] = 'skipped'
                         row['needs_update'] = False
@@ -1203,8 +1213,10 @@ class SlurmQueue(base_queue.Queue):
                         df['NODELIST(REASON)'] == '(DependencyNeverSatisfied)'
                     ]
                     if len(broken_jobs):
-                        for name in broken_jobs['NAME']:
-                            ub.cmd(f'scancel --name="{name}"')
+                        for job_id in broken_jobs['JOBID']:
+                            cancelled = ub.cmd(f'scancel "{job_id}"')
+                            if cancelled['ret'] == 0:
+                                dependency_cancellations.add(str(job_id))
 
             if num_at_start is None:
                 num_at_start = len(df)

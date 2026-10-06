@@ -7,6 +7,16 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## Version 0.3.3 - Unreleased
 
+### Cancelled Slurm jobs count as failures
+
+The monitor used to label every `CANCELLED` job as skipped, including running
+jobs stopped with `scancel`. These now print `Failed job (CANCELLED)` with
+their log paths and contribute to the failed count and `onfail='kill'`.
+Dependency-blocked jobs remain skipped when the monitor cancels them to clear
+`DependencyNeverSatisfied`, or Slurm retains that reason. A reattached monitor
+with no evidence of an unsatisfiable dependency counts cancellation as failed.
+Both controller queries and the accounting fallback use this rule.
+
 ### The CLI takes a command the way bash does
 
 Everything after the first bare `--` on a `cmd_queue submit` line is now the
@@ -469,4 +479,3 @@ behaviour.
 
 ### Added
 * Initial version
-
