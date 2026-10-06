@@ -324,11 +324,13 @@ class CMDQueueConfig(scfg.DataConfig):
         if 'name' not in queuekw:
             queuekw['name'] = config.queue_name
         # scriptconfig descriptor: ``config.backend`` resolves to str at runtime.
-        queue = cmd_queue.Queue.create(backend=config.backend, **queuekw)  # ty: ignore[invalid-argument-type]
+        _backend = typing.cast(str, config.backend)
+        queue = cmd_queue.Queue.create(backend=_backend, **queuekw)  # ty: ignore[invalid-argument-type]
         if config.virtualenv_cmd:
             # Experimental feature to automatically activate virtual
             # environments
-            virtualenv_cmd = config.virtualenv_cmd
+            virtualenv_cmd = typing.cast(typing.Union[str, None],
+                                         config.virtualenv_cmd)
             if virtualenv_cmd == 'auto':
                 import os
                 import shlex
@@ -347,7 +349,7 @@ class CMDQueueConfig(scfg.DataConfig):
 
     def run_queue(
         config,
-        queue: 'cmd_queue.Queue',
+        queue: cmd_queue.Queue,
         print_kwargs: Optional[Dict[str, Any]] = None,
         **kwargs: Any,
     ) -> None:
@@ -359,7 +361,6 @@ class CMDQueueConfig(scfg.DataConfig):
             print_kwargs (None | Dict):
         """
 
-        queue: cmd_queue.Queue
         print_thresh = 30
         if config['print_commands'] == 'auto':
             if len(queue) < print_thresh:
