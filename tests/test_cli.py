@@ -108,6 +108,7 @@ def test_cli_command_is_reconstructed_as_typed():
     # Assert on what the commands COMPUTE. The queue echoes every command it
     # builds, so asserting on text that appears in the command itself would
     # pass whether or not the job ever ran.
+    assert isinstance(out, str)
     assert '333' in out and '444' in out, 'the compound command did not run'
     assert '42' in out and '64' in out, 'the quoted line lost its operators'
     assert "argv: ['--workers', '99']" in out, 'the job lost its own flags'
@@ -178,6 +179,7 @@ def test_cli_worker_names_the_tmux_session():
     info = ub.cmd('bash test_script.sh', cwd=dpath, verbose=3)
     info.check_returncode()
     out = info.stdout
+    assert isinstance(out, str)
     assert 'cmdq_worker_queue_sri' in out
     assert 'cmdq_worker_queue_umd' in out
     # the unnamed job keeps a numbered worker

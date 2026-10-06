@@ -338,11 +338,12 @@ class Queue(ub.NiceRepr):
         try:
             import rich as rich_mod
         except ImportError:
-            rich_mod = None  # type: ignore
+            rich_mod = None
         if rich == 'auto':
             rich = rich_mod is not None
 
         if rich:
+            assert rich_mod is not None
             print_ = rich_mod.print
         else:
             print_ = print

@@ -1244,6 +1244,7 @@ class TMUXMultiQueue(base_queue.Queue):
             def table_fn():
                 return self._build_live_renderable(side_session=side_session)
 
+            assert CmdQueueMonitorApp is not None
             app = CmdQueueMonitorApp(
                 table_fn,
                 kill_fn=self.kill,
@@ -1941,7 +1942,7 @@ try:
     if not hasattr(CmdQueueMonitorApp, 'run'):
         raise ImportError('Current textual monitor is broken on new versions')
 except ImportError:
-    CmdQueueMonitorApp = None  # type: ignore
+    CmdQueueMonitorApp = None
 
 
 if 0:

@@ -245,6 +245,7 @@ def test_a_failed_sbatch_still_leaves_readable_jobids():
     # half-refused submission leaves the shell.
     dump = [line for line in text.splitlines() if '.jobids.json' in line]
     assert dump, 'the queue should write a jobids file'
+    assert queue.jobid_fpath is not None
     queue.jobid_fpath.parent.mkdir(parents=True, exist_ok=True)
     script = 'JOB_000=12345\n' + '\n'.join(
         line for line in text.splitlines()

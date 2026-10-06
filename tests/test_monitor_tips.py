@@ -107,6 +107,10 @@ def test_tips_render_their_keys(monkeypatch):
     monkeypatch.setenv('TMUX', '/tmp/tmux-1000/default,123,0')
     console = rich.console.Console(width=100, file=__import__('io').StringIO())
     console.print(monitor_tips.tips_renderable('mon', '/tmp/m.json'))
+
+    import io
+    assert isinstance(console.file, io.StringIO)
+
     out = console.file.getvalue()
     assert '[a]' in out
     assert '[q]' in out

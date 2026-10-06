@@ -274,6 +274,8 @@ class CMDQueueConfig(scfg.DataConfig):
         group='cmd-queue',
     )
 
+    non_interactive = False
+
     def __post_init__(self) -> None:
         from cmd_queue.util.util_yaml import Yaml
 
