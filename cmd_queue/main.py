@@ -13,9 +13,9 @@ For help run:
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Callable, NoReturn, Sequence
+from typing import TYPE_CHECKING, Any, NoReturn, Sequence
 
-import kwconf as kw
+import kwconf
 import ubelt as ub
 
 __todo__ = """
@@ -176,10 +176,10 @@ def _cmd_queue_tmux_session_ids(sessions: list[dict[str, str]]) -> list[str]:
     ]
 
 
-class CommonConfig(kw.Config):
-    qname = kw.Value(None, position=1, help='name of the CLI queue')
+class CommonConfig(kwconf.Config):
+    qname: str | None = kwconf.Value(None, position=1, help='name of the CLI queue')
 
-    dpath = kw.Value(
+    dpath: str = kwconf.Value(
         'auto',
         help=ub.paragraph(
             """
@@ -188,7 +188,7 @@ class CommonConfig(kw.Config):
         ),
     )
 
-    verbose = kw.Value(1, help='verbosity level')
+    verbose = kwconf.Value(1, help='verbosity level')
 
     def __post_init__(config) -> None:
         if config['dpath'] == 'auto':
@@ -262,17 +262,17 @@ class CommonConfig(kw.Config):
 
 
 class CommonShowRun(CommonConfig):
-    workers = kw.Value(
+    workers = kwconf.Value(
         1, help='number of concurrent queues for the tmux backend.'
     )
 
-    backend = kw.Value(
+    backend = kwconf.Value(
         'tmux',
         help='the execution backend to use',
         choices=['tmux', 'slurm', 'serial', 'airflow'],
     )
 
-    gpus = kw.Value(
+    gpus = kwconf.Value(
         None,
         parser='csv',
         help='a comma separated list of the gpu numbers to spread across. tmux backend only.',
@@ -317,7 +317,7 @@ class CommonShowRun(CommonConfig):
         return queue
 
 
-class CmdQueueCLI(kw.ModalCLI):
+class CmdQueueCLI(kwconf.ModalCLI):
     r"""
     The cmd_queue CLI for building, executing, and managing queues from bash.
 
@@ -448,14 +448,13 @@ class CmdQueueCLI(kw.ModalCLI):
         """
         cleanup tmux sessions
         """
+        __command__ = 'cleanup'
 
-        yes = kw.Flag(
+        yes: bool = kwconf.Flag(
             False,
             help='if True say yes to prompts',
             short_alias=['y'],
         )
-
-        __command__ = 'cleanup'
 
         def run(config) -> int:
             """
@@ -542,7 +541,7 @@ class CmdQueueCLI(kw.ModalCLI):
 
         __command__ = 'monitor'
 
-        manifest = kw.Value(
+        manifest: str | None = kwconf.Value(
             None,
             help=ub.paragraph(
                 """
@@ -552,7 +551,7 @@ class CmdQueueCLI(kw.ModalCLI):
             ),
         )
 
-        onfail = kw.Value(
+        onfail: str = kwconf.Value(
             '',
             choices=['', 'kill'],
             help=ub.paragraph(
@@ -563,7 +562,7 @@ class CmdQueueCLI(kw.ModalCLI):
             ),
         )
 
-        onexit = kw.Value(
+        onexit: str = kwconf.Value(
             '',
             choices=['', 'capture'],
             help=ub.paragraph(
@@ -574,9 +573,9 @@ class CmdQueueCLI(kw.ModalCLI):
             ),
         )
 
-        refresh_rate = kw.Value(0.4, help='monitor refresh rate, seconds')
+        refresh_rate = kwconf.Value(0.4, help='monitor refresh rate, seconds')
 
-        with_textual = kw.Value(
+        with_textual = kwconf.Value(
             False,
             help=(
                 'use the textual UI instead of the rich monitor '
@@ -641,13 +640,13 @@ class CmdQueueCLI(kw.ModalCLI):
 
         __command__ = 'submit'
 
-        jobname = kw.Value(
+        jobname: str | None = kwconf.Value(
             None, help='for submit, this is the name of the new job'
         )
-        depends = kw.Value(
+        depends: list[str] | None = kwconf.Value(
             None, parser='csv', help='comma separated jobnames to depend on'
         )
-        worker = kw.Value(
+        worker: str | None = kwconf.Value(
             None,
             help=ub.paragraph(
                 """
@@ -661,7 +660,7 @@ class CmdQueueCLI(kw.ModalCLI):
             ),
         )
 
-        command = kw.Value(
+        command: list[str] | None = kwconf.Value(
             None,
             parser=str,
             position=2,
@@ -802,7 +801,7 @@ class CmdQueueCLI(kw.ModalCLI):
         """
 
         __command__ = 'new'
-        header = kw.Value(
+        header: str | None = kwconf.Value(
             None,
             help='a header command to execute in every session (e.g. activating a virtualenv). Only used when action is new',
         )
@@ -879,8 +878,8 @@ class CmdQueueCLI(kw.ModalCLI):
             rows.sort(reverse=True)
             width = max(len(r[1]) for r in rows)
             print(f'{"queue".ljust(width)}  jobs  modified')
-            for _, name, njobs, when in rows:
-                print(f'{name.ljust(width)}  {njobs.rjust(4)}  {when}')
+            for _, name, njobs_str, when in rows:
+                print(f'{name.ljust(width)}  {njobs_str.rjust(4)}  {when}')
             return 0
 
 
