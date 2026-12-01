@@ -1,5 +1,10 @@
 # Phase 4: tmux backend correctness
 
+> **Historical repair proposals:** subject to the [development principles](../development-principles.md).
+> In particular, do not add the per-worker session probe on every monitor tick
+> proposed in 4.5 without explicit maintainer approval. Prefer reusing an
+> existing session listing or a targeted, already-needed operation.
+
 **Goal:** Fix verified defects in `cmd_queue/backends/tmux.py` and
 `cmd_queue/util/util_tmux.py`. The theme: the monitor's lifecycle decisions
 (kill/keep/finished) are made from incomplete state, and re-running a queue
