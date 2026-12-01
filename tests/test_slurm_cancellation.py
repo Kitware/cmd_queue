@@ -21,9 +21,9 @@ def _queue(tmp_path, *names):
     for name in names:
         queue.submit('true', name=name)
     queue.jobid_fpath = ub.Path(tmp_path / 'jobids.json')
-    queue.jobid_fpath.write_text(json.dumps({
-        f'JOB_{i:03d}': i + 100 for i in range(len(names))
-    }))
+    queue.jobid_fpath.write_text(
+        json.dumps({f'JOB_{i:03d}': i + 100 for i in range(len(names))})
+    )
     return queue
 
 
@@ -32,11 +32,21 @@ _HEADER = 'JOBID PARTITION NAME USER ST TIME NODES NODELIST(REASON)\n'
 
 @pytest.mark.parametrize('initial_state', ['RUNNING', 'PENDING'])
 @pytest.mark.parametrize('accounting', [False, True])
-@pytest.mark.parametrize('cancelled', [
-    'CANCELLED', 'CANCELLED by 1000', 'CANCELLED+',
-])
+@pytest.mark.parametrize(
+    'cancelled',
+    [
+        'CANCELLED',
+        'CANCELLED by 1000',
+        'CANCELLED+',
+    ],
+)
 def test_cancelled_job_fails(
-    tmp_path, monkeypatch, capsys, initial_state, accounting, cancelled,
+    tmp_path,
+    monkeypatch,
+    capsys,
+    initial_state,
+    accounting,
+    cancelled,
 ):
     queue = _queue(tmp_path, 'stopped')
     polls = 0
@@ -78,7 +88,10 @@ def test_cancelled_job_fails(
 
 @pytest.mark.parametrize('accounting', [False, True])
 def test_monitor_dependency_cleanup_stays_skipped(
-    tmp_path, monkeypatch, capsys, accounting,
+    tmp_path,
+    monkeypatch,
+    capsys,
+    accounting,
 ):
     queue = _queue(tmp_path, 'parent', 'dependent')
     cancellations = []
@@ -114,7 +127,8 @@ def test_monitor_dependency_cleanup_stays_skipped(
 
 
 def test_cancelled_job_with_retained_dependency_reason_stays_skipped(
-    tmp_path, monkeypatch,
+    tmp_path,
+    monkeypatch,
 ):
     queue = _queue(tmp_path, 'dependent')
 
@@ -130,12 +144,16 @@ def test_cancelled_job_with_retained_dependency_reason_stays_skipped(
 
     monkeypatch.setattr(ub, 'cmd', command)
     assert queue.monitor(headless=True) == {
-        'passed': 0, 'failed': 0, 'skipped': 1, 'total': 1,
+        'passed': 0,
+        'failed': 0,
+        'skipped': 1,
+        'total': 1,
     }
 
 
 def test_rejected_dependency_cleanup_does_not_claim_cancellation(
-    tmp_path, monkeypatch,
+    tmp_path,
+    monkeypatch,
 ):
     queue = _queue(tmp_path, 'dependent')
 
@@ -154,11 +172,16 @@ def test_rejected_dependency_cleanup_does_not_claim_cancellation(
 
     monkeypatch.setattr(ub, 'cmd', command)
     assert queue.monitor(headless=True) == {
-        'passed': 0, 'failed': 1, 'skipped': 0, 'total': 1,
+        'passed': 0,
+        'failed': 1,
+        'skipped': 0,
+        'total': 1,
     }
 
 
-def test_rejected_submission_reports_failure_without_aborting_other_jobs(tmp_path, monkeypatch):
+def test_rejected_submission_reports_failure_without_aborting_other_jobs(
+    tmp_path, monkeypatch
+):
     queue = _queue(tmp_path, 'rejected', 'other')
     queue.jobid_fpath.write_text(json.dumps({'JOB_000': None, 'JOB_001': 101}))
     calls = []
@@ -167,7 +190,10 @@ def test_rejected_submission_reports_failure_without_aborting_other_jobs(tmp_pat
         calls.append(cmd)
         if cmd.startswith('squeue '):
             # Another queue owns this matching job name. Don't cancel it.
-            return _CommandResult(_HEADER + '999 debug other user PD 0:00 1 (DependencyNeverSatisfied)\n')
+            return _CommandResult(
+                _HEADER
+                + '999 debug other user PD 0:00 1 (DependencyNeverSatisfied)\n'
+            )
         if cmd.startswith('scontrol show job '):
             assert shlex.split(cmd)[3] == '101'
             return _CommandResult('JobId=101 JobState=COMPLETED ExitCode=0:0\n')
@@ -181,7 +207,9 @@ def test_rejected_submission_reports_failure_without_aborting_other_jobs(tmp_pat
     assert [c for c in calls if c.startswith('scancel ')] == ['scancel 101']
 
 
-def test_missing_submission_ids_keep_explicit_kill_fallback(tmp_path, monkeypatch):
+def test_missing_submission_ids_keep_explicit_kill_fallback(
+    tmp_path, monkeypatch
+):
     queue = _queue(tmp_path, 'dependent')
     queue.jobid_fpath = None
     calls = []
@@ -200,7 +228,10 @@ def test_no_submission_ids_keep_dependency_cleanup(tmp_path, monkeypatch):
         calls.append(cmd)
         if cmd.startswith('squeue '):
             if len(calls) == 1:
-                return _CommandResult(_HEADER + '999 debug dependent user PD 0:00 1 (DependencyNeverSatisfied)\n')
+                return _CommandResult(
+                    _HEADER
+                    + '999 debug dependent user PD 0:00 1 (DependencyNeverSatisfied)\n'
+                )
             return _CommandResult(_HEADER)
         if cmd.startswith('scancel '):
             return _CommandResult()

@@ -109,6 +109,7 @@ def test_tips_render_their_keys(monkeypatch):
     console.print(monitor_tips.tips_renderable('mon', '/tmp/m.json'))
 
     import io
+
     assert isinstance(console.file, io.StringIO)
 
     out = console.file.getvalue()

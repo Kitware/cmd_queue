@@ -887,10 +887,10 @@ class SlurmQueue(base_queue.Queue):
                 if onexit:
                     extra_args.append(f'--onexit={onexit}')
                 side_session = f'cmdq-monitor-{self.queue_id}'
-                from rich import print as rich_print
-
                 import subprocess
                 import warnings
+
+                from rich import print as rich_print
 
                 try:
                     _tmux.spawn_monitor_session(
@@ -900,7 +900,11 @@ class SlurmQueue(base_queue.Queue):
                         verbose=0,
                         extra_args=extra_args,
                     )
-                except (OSError, RuntimeError, subprocess.CalledProcessError) as ex:
+                except (
+                    OSError,
+                    RuntimeError,
+                    subprocess.CalledProcessError,
+                ) as ex:
                     warnings.warn(
                         f'Unable to start side monitor: {ex}; '
                         'falling back to inline monitor.'
@@ -1080,8 +1084,10 @@ class SlurmQueue(base_queue.Queue):
                     jobid_lut = json.loads(self.jobid_fpath.read_text())
                 except json.JSONDecodeError as ex:
                     # Older queues, or a partially written file.
-                    print(f'ERROR: {self.jobid_fpath} is not readable JSON '
-                          f'({ex}); the monitor cannot follow this queue')
+                    print(
+                        f'ERROR: {self.jobid_fpath} is not readable JSON '
+                        f'({ex}); the monitor cannot follow this queue'
+                    )
                     raise UnableToMonitor from ex
                 self._submitted_jobids = jobid_lut
                 submitted_ids = {str(jid) for jid in jobid_lut.values() if jid}
@@ -1240,8 +1246,8 @@ class SlurmQueue(base_queue.Queue):
                     [row['status'] for row in job_status_table]
                 )
                 state.setdefault('passed', 0)
-                state['failed'] = (
-                    state.get('failed', 0) + state.get('not-submitted', 0)
+                state['failed'] = state.get('failed', 0) + state.get(
+                    'not-submitted', 0
                 )
                 state.setdefault('skipped', 0)
                 state.setdefault('pending', 0)

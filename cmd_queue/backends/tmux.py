@@ -766,7 +766,8 @@ class TMUXMultiQueue(base_queue.Queue):
         current_sessions = self._tmux_current_sessions()
         other_session_ids = scoped_session_ids(
             [
-                info['id'] for info in current_sessions
+                info['id']
+                for info in current_sessions
                 if info['id'].startswith(self._tmux_session_prefix)
             ],
             self.name,
@@ -992,10 +993,10 @@ class TMUXMultiQueue(base_queue.Queue):
                 if onexit:
                     extra_args.append(f'--onexit={onexit}')
                 side_session = f'cmdq-monitor-{self.pathid}'
-                from rich import print as rich_print
-
                 import subprocess
                 import warnings
+
+                from rich import print as rich_print
 
                 try:
                     tmux.spawn_monitor_session(
@@ -1005,7 +1006,11 @@ class TMUXMultiQueue(base_queue.Queue):
                         verbose=0,
                         extra_args=extra_args,
                     )
-                except (OSError, RuntimeError, subprocess.CalledProcessError) as ex:
+                except (
+                    OSError,
+                    RuntimeError,
+                    subprocess.CalledProcessError,
+                ) as ex:
                     warnings.warn(
                         f'Unable to start side monitor: {ex}; '
                         'falling back to inline monitor.'
@@ -1819,7 +1824,9 @@ def _run_live_with_attach(
         # Plain path with no input handling for pipes and unattended runs.
         renderable, finished, _ = build_renderable()
         try:
-            with Live(renderable, refresh_per_second=4, console=console) as live:
+            with Live(
+                renderable, refresh_per_second=4, console=console
+            ) as live:
                 while not finished:
                     check_deadline()
                     time.sleep(refresh_rate)
@@ -1852,7 +1859,8 @@ def _run_live_with_attach(
             renderable = Group(
                 renderable,
                 tips_renderable(
-                    side_session, manifest_path,
+                    side_session,
+                    manifest_path,
                     has_tmux_workers=has_tmux_workers,
                     title='Watching this queue',
                 ),
@@ -1864,7 +1872,9 @@ def _run_live_with_attach(
             tty.setcbreak(fd)
             attach_requested = False
             renderable, finished, _ = _framed()
-            with Live(renderable, refresh_per_second=4, console=console) as live:
+            with Live(
+                renderable, refresh_per_second=4, console=console
+            ) as live:
                 while not finished:
                     check_deadline()
                     ready, _, _ = select.select(
@@ -1898,9 +1908,18 @@ def _run_live_with_attach(
 
 # Shells a finished worker returns to. A pane whose foreground command is one
 # of these is sitting at a prompt with nothing running.
-_IDLE_SHELL_COMMANDS = frozenset({
-    'bash', 'sh', 'zsh', 'fish', 'dash', 'ksh', 'tcsh', 'csh',
-})
+_IDLE_SHELL_COMMANDS = frozenset(
+    {
+        'bash',
+        'sh',
+        'zsh',
+        'fish',
+        'dash',
+        'ksh',
+        'tcsh',
+        'csh',
+    }
+)
 
 
 def session_is_busy(target_session: str) -> bool:

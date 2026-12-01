@@ -95,9 +95,24 @@ def test_submit_dependency_compatibility(tmp_path):
 def test_bash_job_existing_positional_arguments(tmp_path):
     from cmd_queue.backends.serial import BashJob
 
-    job = BashJob('true', 'job', None, None, None, None, 0, tmp_path,
-                  False, None, True, None, 'echo pre', 'echo setup',
-                  'echo teardown', worker='team')
+    job = BashJob(
+        'true',
+        'job',
+        None,
+        None,
+        None,
+        None,
+        0,
+        tmp_path,
+        False,
+        None,
+        True,
+        None,
+        'echo pre',
+        'echo setup',
+        'echo teardown',
+        worker='team',
+    )
     assert job.preamble == ['echo pre', 'echo setup']
     assert job.teardown == ['echo teardown']
     assert job.worker == 'team'

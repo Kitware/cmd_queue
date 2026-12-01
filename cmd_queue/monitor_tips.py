@@ -142,29 +142,39 @@ def monitoring_tips(
         # already reachable, and tmux's own navigation is the way to reach
         # them. Naming the sessions is deliberate -- one per worker, so the
         # list IS the list of workers.
-        tips.append((
-            f'{prefix} s',
-            'tmux session list -- every worker is a session here',
-        ))
-        tips.append((
-            f'{prefix} w',
-            'window list across sessions',
-        ))
-        tips.append((
-            f'{prefix} d',
-            'detach the terminal; every job keeps running',
-        ))
+        tips.append(
+            (
+                f'{prefix} s',
+                'tmux session list -- every worker is a session here',
+            )
+        )
+        tips.append(
+            (
+                f'{prefix} w',
+                'window list across sessions',
+            )
+        )
+        tips.append(
+            (
+                f'{prefix} d',
+                'detach the terminal; every job keeps running',
+            )
+        )
     elif has_tmux_workers:
-        tips.append((
-            'tmux ls',
-            'list the worker sessions; `tmux attach -t <name>` to watch one',
-        ))
+        tips.append(
+            (
+                'tmux ls',
+                'list the worker sessions; `tmux attach -t <name>` to watch one',
+            )
+        )
 
     if manifest_path is not None:
-        tips.append((
-            f'cmd_queue monitor --manifest={manifest_path}',
-            'reopen this monitor from any shell, any time',
-        ))
+        tips.append(
+            (
+                f'cmd_queue monitor --manifest={manifest_path}',
+                'reopen this monitor from any shell, any time',
+            )
+        )
 
     return tips
 

@@ -89,7 +89,9 @@ def test_the_session_the_backend_writes_carries_the_name():
     queue = TMUXMultiQueue(size=1, name='written')
     queue.submit('true', name='a', worker='alpha')
     text = queue.finalize_text()
-    assert 'cmdq_written_alpha' in text, 'the driver must open the named session'
+    assert 'cmdq_written_alpha' in text, (
+        'the driver must open the named session'
+    )
 
 
 def test_other_backends_ignore_the_request():
@@ -133,7 +135,6 @@ def test_worker_names_cannot_impersonate_the_numbered_workers():
         queue.submit('true', name='b', worker='has space')
     with pytest.raises(ValueError):
         queue.submit('true', name='c', worker='../escape')
-
 
 
 def test_dots_in_worker_names_become_underscores():

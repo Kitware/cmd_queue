@@ -188,27 +188,39 @@ def test_cli_worker_names_the_tmux_session():
 
 def test_cli_command_tail_scope(tmp_path):
     import json
-    from cmd_queue.main import main, CmdQueueCLI
+
+    from cmd_queue.main import CmdQueueCLI, main
 
     dpath = f'--dpath={tmp_path}'
     main(['new', 'q', dpath])
     main(['submit', 'q', dpath, '--', 'echo', 'first'])
-    CmdQueueCLI.submit.main(argv=0, qname='q', dpath=str(tmp_path), command=['echo', 'third'])
+    CmdQueueCLI.submit.main(
+        argv=0, qname='q', dpath=str(tmp_path), command=['echo', 'third']
+    )
     rows = json.loads((tmp_path / 'q.cmd_queue.json').read_text())
     from cmd_queue.main import _reconstruct_bash
-    assert [_reconstruct_bash(row['command']) for row in rows if row['type'] == 'command'] == [
-        'echo first', 'echo third',
+
+    assert [
+        _reconstruct_bash(row['command'])
+        for row in rows
+        if row['type'] == 'command'
+    ] == [
+        'echo first',
+        'echo third',
     ]
 
 
 def test_cli_consumes_known_backend_result(monkeypatch, capsys, tmp_path):
     from types import SimpleNamespace
+
     from cmd_queue.main import CmdQueueCLI
 
     def unexpected_read():
         raise AssertionError('already have the backend result')
 
-    queue = SimpleNamespace(num_real_jobs=1, run=lambda: {'failed': 1}, read_state=unexpected_read)
+    queue = SimpleNamespace(
+        num_real_jobs=1, run=lambda: {'failed': 1}, read_state=unexpected_read
+    )
     monkeypatch.setattr(CmdQueueCLI.run, '_build_queue', lambda config: queue)
     kwargs = {'qname': 'q', 'dpath': str(tmp_path)}
     assert CmdQueueCLI.run.main(argv=0, **kwargs) == 1

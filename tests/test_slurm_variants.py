@@ -264,7 +264,8 @@ def test_a_failed_sbatch_still_leaves_readable_jobids():
     assert queue.jobid_fpath is not None
     queue.jobid_fpath.parent.mkdir(parents=True, exist_ok=True)
     script = 'JOB_000=12345\n' + '\n'.join(
-        line for line in text.splitlines()
+        line
+        for line in text.splitlines()
         if 'printf' in line or ':-null}' in line or '.jobids.json' in line
     )
     subprocess.run(['bash', '-c', script], check=True)

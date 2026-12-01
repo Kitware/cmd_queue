@@ -53,7 +53,13 @@ def test_depending_on_an_unsubmitted_job_is_refused_at_submit_time():
     _cli('new', 'q', dpath=dpath).check_returncode()
     _cli('submit', 'q', '--jobname', 'first', '--', 'true', dpath=dpath)
     info = _cli(
-        'submit', 'q', '--jobname', 'second', '--depends=nope', '--', 'true',
+        'submit',
+        'q',
+        '--jobname',
+        'second',
+        '--depends=nope',
+        '--',
+        'true',
         dpath=dpath,
     )
     assert info.returncode == 2
@@ -93,13 +99,22 @@ def test_the_default_output_is_the_work_not_the_config():
     """
     dpath = _dpath('ergo_quiet')
     _cli('new', 'q', dpath=dpath).check_returncode()
-    info = _cli('submit', 'q', '--jobname', 'a', '--', 'echo', 'hi', dpath=dpath)
+    info = _cli(
+        'submit', 'q', '--jobname', 'a', '--', 'echo', 'hi', dpath=dpath
+    )
     info.check_returncode()
     assert 'config = ' not in info.stdout
     assert info.stdout.strip() == 'queued a: echo hi'
 
     loud = _cli(
-        'submit', 'q', '--jobname', 'b', '--verbose=2', '--', 'true', dpath=dpath
+        'submit',
+        'q',
+        '--jobname',
+        'b',
+        '--verbose=2',
+        '--',
+        'true',
+        dpath=dpath,
     )
     loud.check_returncode()
     assert 'config = ' in loud.stdout, '--verbose=2 still explains itself'

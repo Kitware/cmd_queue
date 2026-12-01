@@ -86,7 +86,9 @@ def scoped_session_ids(session_ids: List[str], qname: str) -> List[str]:
     import re
 
     prefixes = (
-        f'cmdq_{qname}_', f'cmdq-monitor-{qname}_', f'cmdq-monitor-{qname}-'
+        f'cmdq_{qname}_',
+        f'cmdq-monitor-{qname}_',
+        f'cmdq-monitor-{qname}-',
     )
     candidates = [sid for sid in session_ids if sid.startswith(prefixes)]
     owned = set()

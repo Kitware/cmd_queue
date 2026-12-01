@@ -106,7 +106,7 @@ def _split_command_tail(
         return argv, None
     if 'submit' not in argv[:index]:
         return argv, None
-    return argv[:index], argv[index + 1:]
+    return argv[:index], argv[index + 1 :]
 
 
 def _fail(message: str) -> NoReturn:
@@ -178,7 +178,9 @@ def _cmd_queue_tmux_session_ids(sessions: list[dict[str, str]]) -> list[str]:
 
 
 class CommonConfig(kwconf.Config):
-    qname: str | None = kwconf.Value(None, position=1, help='name of the CLI queue')
+    qname: str | None = kwconf.Value(
+        None, position=1, help='name of the CLI queue'
+    )
 
     dpath: str = kwconf.Value(
         'auto',
@@ -449,6 +451,7 @@ class CmdQueueCLI(kwconf.ModalCLI):
         """
         cleanup tmux sessions
         """
+
         __command__ = 'cleanup'
 
         yes: bool = kwconf.Flag(

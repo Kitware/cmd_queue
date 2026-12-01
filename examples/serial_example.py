@@ -162,9 +162,7 @@ def main():
     if not queue.is_available():
         raise SystemExit('serial backend not available on this machine')
 
-    print(
-        f'\nRunning serially: failures={args.failures}, logs={args.logs}\n'
-    )
+    print(f'\nRunning serially: failures={args.failures}, logs={args.logs}\n')
 
     result = queue.run(block=True)
 

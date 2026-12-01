@@ -329,8 +329,9 @@ class CMDQueueConfig(scfg.DataConfig):
         if config.virtualenv_cmd:
             # Experimental feature to automatically activate virtual
             # environments
-            virtualenv_cmd = typing.cast(typing.Union[str, None],
-                                         config.virtualenv_cmd)
+            virtualenv_cmd = typing.cast(
+                typing.Union[str, None], config.virtualenv_cmd
+            )
             if virtualenv_cmd == 'auto':
                 import os
                 import shlex
