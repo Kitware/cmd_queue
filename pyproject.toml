@@ -175,6 +175,7 @@ dev_status = "beta"
 use_uv = true
 use_setup_py = false
 use_pyproject_requirements = false
+ci_gpg_secret_transport = "direct_ci"
 ci_extras.full-loose = [
   "airflow",
 ]
