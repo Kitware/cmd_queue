@@ -657,7 +657,7 @@ class CmdQueueCLI(kwconf.ModalCLI):
             where dependencies permit. The session is named for it --
             `cmdq_<queue>_<worker>` rather than `cmdq_<queue>_<NNN>` --
             so the tmux session list shows work by name. Dots in worker names
-            appear as %2E because tmux would otherwise rewrite them.
+            become underscores; choose names that remain distinct.
             Named workers are in addition to `--workers`, which sizes the pool
             the unnamed jobs are spread across. Other backends ignore it.
             """

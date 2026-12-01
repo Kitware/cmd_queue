@@ -86,8 +86,8 @@ monitored.
 constraint on placement: every job carrying that name runs in one tmux
 session named for it -- `cmdq_<queue>_<name>` rather than
 `cmdq_<queue>_<NNN>` -- in submission order where dependencies permit,
-whatever `--workers` says. Dots in labels appear as `%2E` in session IDs
-to avoid tmux rewriting them to underscores.
+whatever `--workers` says. Dots in labels become underscores in session IDs.
+Choose names that remain distinct after this normalization.
 Named workers are in addition to `--workers`, which sizes the pool the
 unnamed jobs are spread across, so asking for a name never competes with
 another job for a slot. `C-b s` and the monitor then list work by name.

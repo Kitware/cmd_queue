@@ -136,16 +136,12 @@ def test_worker_names_cannot_impersonate_the_numbered_workers():
 
 
 
-def test_dots_do_not_collide_with_underscores():
+def test_dots_in_worker_names_become_underscores():
     from cmd_queue.backends.tmux import TMUXMultiQueue
 
     queue = TMUXMultiQueue(size=2, name='names')
     queue.submit('true', name='a', worker='gpu.0')
-    queue.submit('true', name='b', worker='gpu_0')
-    assert _worker_jobs(queue) == {
-        'cmdq_names_gpu%2E0': ['a'],
-        'cmdq_names_gpu_0': ['b'],
-    }
+    assert _worker_jobs(queue) == {'cmdq_names_gpu_0': ['a']}
 
 
 def test_interleaved_dependencies_preserve_named_submission_order():

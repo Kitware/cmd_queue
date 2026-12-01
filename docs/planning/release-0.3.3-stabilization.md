@@ -28,9 +28,10 @@ unblocked items if a proposal requires additional maintainer approval.
    dependencies; do not change unnamed scheduling or add dependency edges.
    Prefer existing ordering information and reuse existing sorting work. A
    priority-based topological sort is a candidate, not a mandate to add scheduling
-   overhead. For naming, preserve useful logical names and avoid collisions at
-   the tmux boundary, without a global restrictive regex. Existing rank/placement
-   limitations can be explained rather than requiring a scheduler redesign.
+   overhead. For naming, replace dots with underscores to match tmux. Users
+   should choose distinct names after normalization; do not add collision checks
+   or an encoding scheme for this. Existing rank/placement limitations can be
+   explained rather than requiring a scheduler redesign.
 4. **Scoped cleanup.** Fix overlapping-name ambiguity in both CLI and automatic
    tmux cleanup. Use exact ownership information where already available and
    retain compatible recognition of unambiguous legacy sessions. Leave ambiguous

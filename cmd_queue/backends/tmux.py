@@ -281,7 +281,8 @@ class TMUXMultiQueue(base_queue.Queue):
             labels: one entry per worker. A string names that worker -- its
                 tmux session becomes ``cmdq_<queue>_<label>`` instead of
                 ``cmdq_<queue>_<NNN>`` -- and ``None`` leaves it numbered.
-                Defaults to ``self.size`` numbered workers.
+                Dots in labels become underscores; use distinct names after
+                this normalization. Defaults to ``self.size`` numbered workers.
         """
         import itertools as it
 
@@ -305,10 +306,8 @@ class TMUXMultiQueue(base_queue.Queue):
             if label is None:
                 suffix = '{:03d}'.format(start + offset)
             else:
-                # tmux rewrites dots in session names to underscores. Escape
-                # just dots: the existing label validator excludes '%' so
-                # this cannot collide with a different accepted worker name.
-                suffix = str(label).replace('.', '%2E')
+                # Match tmux's session-name normalization.
+                suffix = str(label).replace('.', '_')
             workers.append(
                 SerialQueue(
                     name='{}{}_{}'.format(
