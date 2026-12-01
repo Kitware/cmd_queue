@@ -201,7 +201,7 @@ def test_cli_command_tail_scope(tmp_path):
     ]
 
 
-def test_cli_consumes_known_backend_result(monkeypatch, capsys):
+def test_cli_consumes_known_backend_result(monkeypatch, capsys, tmp_path):
     from types import SimpleNamespace
     from cmd_queue.main import CmdQueueCLI
 
@@ -209,8 +209,9 @@ def test_cli_consumes_known_backend_result(monkeypatch, capsys):
         raise AssertionError('already have the backend result')
 
     queue = SimpleNamespace(num_real_jobs=1, run=lambda: {'failed': 1}, read_state=unexpected_read)
-    config = SimpleNamespace(_build_queue=lambda: queue)
-    assert CmdQueueCLI.run.run(config) == 1
+    monkeypatch.setattr(CmdQueueCLI.run, '_build_queue', lambda config: queue)
+    kwargs = {'qname': 'q', 'dpath': str(tmp_path)}
+    assert CmdQueueCLI.run.main(argv=0, **kwargs) == 1
     queue.run = lambda: {}
-    assert CmdQueueCLI.run.run(config) == 0
+    assert CmdQueueCLI.run.main(argv=0, **kwargs) == 0
     assert 'empty' not in capsys.readouterr().out

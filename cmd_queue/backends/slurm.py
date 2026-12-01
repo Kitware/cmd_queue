@@ -1393,7 +1393,7 @@ class SlurmQueue(base_queue.Queue):
         else:
             # Preserve the historical recovery path for queues without an
             # available submission map (including older manifests).
-            for job in self.jobs:
+            for job in cast(List[SlurmJob], self.jobs):
                 ub.cmd('scancel --name=' + shlex.quote(job.name), verbose=2)
 
     def read_state(self) -> Dict[str, Any]:

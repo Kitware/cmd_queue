@@ -61,9 +61,7 @@ def test_scoped_cli_cleanup_skips_overlapping_names(monkeypatch, tmp_path):
     killed = []
     monkeypatch.setattr(tmux, 'kill_session', lambda sid, **kw: killed.append(sid))
 
-    class Config(dict):
-        yes = True
-        verbose = 0
-
-    assert CmdQueueCLI.cleanup.run(Config(qname='train')) == 0
+    assert CmdQueueCLI.cleanup.main(
+        argv=0, qname='train', dpath=str(tmp_path), yes=True, verbose=0
+    ) == 0
     assert killed == [own]
