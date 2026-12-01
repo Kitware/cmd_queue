@@ -41,16 +41,17 @@ unblocked items if a proposal requires additional maintainer approval.
    adding metadata writes or other runtime work.
 5. **Graceful monitoring and launch errors.** If optional hybrid side-monitor
    creation fails, fall back to inline monitoring. Fix help controls using the
-   existing event handling. Do not enable blanket `set -e` in the tmux driver:
-   preserve independent launch attempts and make already-known launch failures
-   actionable. Avoid blocking indefinitely on a queue known to be partially
-   launched. Do not introduce a general recovery mechanism, new monitoring probes,
-   or mandatory timeouts for this release.
+   existing event handling. Preserve the simple tmux driver and existing checked
+   execution behavior. Defer improving detection of partial launch failures;
+   do not add per-worker defensive conditionals, blanket `set -e`, recovery
+   machinery, or additional probes to this release.
 6. **Compatibility and usability.** Preserve `BashJob` positional arguments when
-   adding `worker`; scope `_COMMAND_TAIL` to a CLI invocation; test the existing
-   `--command=...` syntax and shell command handling. Improve outdated usage
-   examples and refresh the dependency lockfile where feasible. Avoid replacing
-   the parser or changing public interfaces unnecessarily.
+   adding `worker`; scope `_COMMAND_TAIL` to a CLI invocation. Keep the existing
+   parser and command-tail reconstruction. Document that `submit ... --` queues
+   ordinary program invocations without extra escaping, not arbitrary deferred
+   shell source. Improve outdated usage examples and refresh the dependency
+   lockfile where feasible. Defer changes to the alternative parser syntax
+   unless a concrete user-facing need is established.
 
 ## Verification appropriate to this release
 

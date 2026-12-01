@@ -101,21 +101,24 @@ def test_non_interactive_forces_kill_even_on_a_terminal():
     assert resolved['ask_first'] is False
 
 
-def test_idle_sessions_are_reclaimed_without_asking():
+def test_idle_sessions_are_reclaimed_without_asking(monkeypatch, tmp_path):
     """Only a session with live work is worth interrupting someone over."""
     from cmd_queue.backends import tmux as tmux_mod
+
+    from cmd_queue import monitor_manifest as mm
+    monkeypatch.setattr(mm, 'active_index_path', lambda name: tmp_path / 'missing.json')
 
     queue = mock.Mock()
     queue._tmux_session_prefix = 'cmdq_'
     queue.name = 'demo'
     queue.cmd_verbose = 0
     queue._tmux_current_sessions = lambda: [
-        {'id': 'cmdq_demo_000_old'},      # finished run
-        {'id': 'cmdq_demo_000_live'},     # still working
-        {'id': 'cmdq_other_000_x'},       # different queue, untouched
+        {'id': 'cmdq_demo_000_2026-12-01_01234567'},      # finished run
+        {'id': 'cmdq_demo_000_2026-12-01_89abcdef'},     # still working
+        {'id': 'cmdq_demo_long_000_2026-12-01_abcdef01'},       # different queue, untouched
     ]
     killed = []
-    busy = {'cmdq_demo_000_live'}
+    busy = {'cmdq_demo_000_2026-12-01_89abcdef'}
 
     with mock.patch.object(tmux_mod, 'session_is_busy',
                            side_effect=lambda s: s in busy), \
@@ -126,9 +129,9 @@ def test_idle_sessions_are_reclaimed_without_asking():
 
     # The idle one goes without a question; the busy one is offered and,
     # since the answer was no, survives.
-    assert any('cmdq_demo_000_old' in c for c in killed)
-    assert not any('cmdq_demo_000_live' in c for c in killed)
-    assert not any('cmdq_other_000_x' in c for c in killed)
+    assert any('cmdq_demo_000_2026-12-01_01234567' in c for c in killed)
+    assert not any('cmdq_demo_000_2026-12-01_89abcdef' in c for c in killed)
+    assert not any('cmdq_demo_long_000_2026-12-01_abcdef01' in c for c in killed)
     assert ask.called
 
 
@@ -140,7 +143,7 @@ def test_no_prompt_at_all_when_every_other_session_is_idle():
     queue._tmux_session_prefix = 'cmdq_'
     queue.name = 'demo'
     queue.cmd_verbose = 0
-    queue._tmux_current_sessions = lambda: [{'id': 'cmdq_demo_000_old'}]
+    queue._tmux_current_sessions = lambda: [{'id': 'cmdq_demo_000_2026-12-01_01234567'}]
 
     with mock.patch.object(tmux_mod, 'session_is_busy', return_value=False), \
          mock.patch.object(tmux_mod.ub, 'cmd'), \
@@ -157,7 +160,7 @@ def test_the_monitor_default_matches_run_signature_and_offers_attach():
     'inline' and the config is what a CLI passes -- so the attachable side
     session was never spawned and the keypress path was dead code for every
     config-driven queue. `_dispatch_monitor` only creates a side session on
-    the hybrid branch, and `_run_live_with_attach` gates key handling on
+    the hybrid branch, and `_run_live_with_attach` gates attaching on
     `side_session is not None`.
     """
     import inspect

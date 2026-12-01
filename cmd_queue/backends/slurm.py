@@ -593,6 +593,7 @@ class SlurmQueue(base_queue.Queue):
         self._sbatch_flags = ub.udict(kwargs) & SLURM_SBATCH_FLAGS  # ty: ignore[unsupported-operator]
         self._include_monitor_metadata = True
         self.jobid_fpath = None
+        self._submitted_jobids: Optional[Dict[str, Any]] = None
 
         if preamble:
             self.add_preamble_command(preamble)
@@ -860,6 +861,7 @@ class SlurmQueue(base_queue.Queue):
         """
         if not self.is_available():
             raise Exception('slurm backend is not available')
+        self._submitted_jobids = None
         self.log_dpath.ensuredir()
         self.write()
         manifest_path = self._write_monitor_manifest()
@@ -887,17 +889,28 @@ class SlurmQueue(base_queue.Queue):
                 side_session = f'cmdq-monitor-{self.queue_id}'
                 from rich import print as rich_print
 
-                rich_print(
-                    f'[dim]Spawned attachable monitor in tmux session[/dim] '
-                    f'{side_session} [dim](press [a] to attach)[/dim]'
-                )
-                _tmux.spawn_monitor_session(
-                    session_name=side_session,
-                    manifest_path=manifest_path,
-                    attach=False,
-                    verbose=0,
-                    extra_args=extra_args,
-                )
+                import subprocess
+                import warnings
+
+                try:
+                    _tmux.spawn_monitor_session(
+                        session_name=side_session,
+                        manifest_path=manifest_path,
+                        attach=False,
+                        verbose=0,
+                        extra_args=extra_args,
+                    )
+                except (OSError, RuntimeError, subprocess.CalledProcessError) as ex:
+                    warnings.warn(
+                        f'Unable to start side monitor: {ex}; '
+                        'falling back to inline monitor.'
+                    )
+                    side_session = None
+                else:
+                    rich_print(
+                        f'[dim]Spawned attachable monitor in tmux session[/dim] '
+                        f'{side_session} [dim](press [a] to attach)[/dim]'
+                    )
             else:
                 import warnings
 
@@ -1053,6 +1066,7 @@ class SlurmQueue(base_queue.Queue):
         num_at_start = None
 
         job_status_table = None
+        submitted_ids: set[str] = set()
         if self.jobid_fpath is not None:
 
             class UnableToMonitor(Exception): ...
@@ -1069,6 +1083,8 @@ class SlurmQueue(base_queue.Queue):
                     print(f'ERROR: {self.jobid_fpath} is not readable JSON '
                           f'({ex}); the monitor cannot follow this queue')
                     raise UnableToMonitor from ex
+                self._submitted_jobids = jobid_lut
+                submitted_ids = {str(jid) for jid in jobid_lut.values() if jid}
                 unsubmitted = [
                     varname
                     for varname, job_id in jobid_lut.items()
@@ -1185,11 +1201,15 @@ class SlurmQueue(base_queue.Queue):
                 # https://rich.readthedocs.io/en/stable/live.html
                 info = ub.cmd('squeue --format="%i %P %j %u %t %M %D %R"')
                 stream = io.StringIO(info['out'])
-                df = pd.read_csv(stream, sep=' ')
+                df = pd.read_csv(stream, sep=' ', dtype={'JOBID': str})
 
-                # Only include job names that this queue created
-                job_names = [job.name for job in self.jobs]
-                df = df[df['NAME'].isin(job_names)]
+                # When submission IDs are available, scope the existing
+                # scheduler query to this run rather than ambiguous job names.
+                if job_status_table is not None:
+                    df = df[df['JOBID'].isin(submitted_ids)]
+                else:
+                    job_names = [job.name for job in self.jobs]
+                    df = df[df['NAME'].isin(job_names)]
                 jobid_history.update(df['JOBID'])
 
                 num_running = (df['ST'] == 'R').sum()
@@ -1220,7 +1240,9 @@ class SlurmQueue(base_queue.Queue):
                     [row['status'] for row in job_status_table]
                 )
                 state.setdefault('passed', 0)
-                state.setdefault('failed', 0)
+                state['failed'] = (
+                    state.get('failed', 0) + state.get('not-submitted', 0)
+                )
                 state.setdefault('skipped', 0)
                 state.setdefault('pending', 0)
                 state.setdefault('unknown', 0)
@@ -1299,15 +1321,18 @@ class SlurmQueue(base_queue.Queue):
             counts = ub.dict_hist([row['status'] for row in job_status_table])
             for key in ('passed', 'failed', 'skipped'):
                 agg_state[key] = counts.get(key, 0)
+            agg_state['failed'] += counts.get('not-submitted', 0)
             agg_state['total'] = len(job_status_table)
 
         try:
-            import sys
             import time as _time
 
             from rich.console import Group
 
+            finished = False
+
             def _build_renderable() -> Any:
+                nonlocal finished
                 table, finished = update_status_table()
                 hint = (
                     _attach_hint_renderable(side_session)
@@ -1330,11 +1355,11 @@ class SlurmQueue(base_queue.Queue):
                         break
                     _time.sleep(refresh_rate)
             else:
-                use_keys = side_session is not None and sys.stdin.isatty()
                 _run_live_with_attach(
                     build_renderable=_build_renderable,
                     refresh_rate=refresh_rate,
-                    side_session=side_session if use_keys else None,
+                    side_session=side_session,
+                    has_tmux_workers=False,
                 )
             _update_agg_state()
         except KeyboardInterrupt:
@@ -1347,16 +1372,29 @@ class SlurmQueue(base_queue.Queue):
 
         # Slurm has no idle sessions to clean up on success, so onfail='kill'
         # only fires when there are observed failures.
-        if onfail == 'kill' and agg_state.get('failed'):
+        if finished and onfail == 'kill' and agg_state.get('failed'):
             self.kill()
         return agg_state
 
     def kill(self) -> None:
-        cancel_commands = []
-        for job in self.jobs:
-            cancel_commands.append(f'scancel --name="{job.name}"')
-        for cmd in cancel_commands:
-            ub.cmd(cmd, verbose=2)
+        import json
+        import shlex
+
+        jobids = getattr(self, '_submitted_jobids', None)
+        if jobids is None and self.jobid_fpath is not None:
+            try:
+                jobids = json.loads(self.jobid_fpath.read_text())
+            except (OSError, ValueError):
+                pass
+        if isinstance(jobids, dict):
+            ids = [str(job_id) for job_id in jobids.values() if job_id]
+            if ids:
+                ub.cmd('scancel ' + shlex.join(ids), verbose=2)
+        else:
+            # Preserve the historical recovery path for queues without an
+            # available submission map (including older manifests).
+            for job in self.jobs:
+                ub.cmd('scancel --name=' + shlex.quote(job.name), verbose=2)
 
     def read_state(self) -> Dict[str, Any]:
         # Not possible to get full info, but we probably could do better than
@@ -1407,8 +1445,9 @@ class SlurmQueue(base_queue.Queue):
         self._include_monitor_metadata = False
         jobid_fpath = manifest.get('jobid_fpath')
         self.jobid_fpath = ub.Path(jobid_fpath) if jobid_fpath else None
+        self._submitted_jobids = None
         self.unused_kwargs = {}
-        # The reconstructed jobs only need a name for kill() (scancel --name).
+        # Names support the best-effort monitor when the ID file is absent.
         self.jobs = [
             SlurmJob(command='', name=name)
             for name in manifest.get('job_names', [])

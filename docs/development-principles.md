@@ -95,7 +95,26 @@ should stay lightweight. Monitoring must not become a second execution engine.
   local repair is sufficient. Prefer simple code that can be understood by
   static reading. Reuse existing helpers where useful.
 
-## 4. Examples of the intended tradeoffs
+## 4. Transparent scripts and ordinary CLI invocations
+
+Generated Bash is part of the user interface. Users should be able to read,
+inspect, copy, modify, and execute it themselves. LLM assistance does not remove
+this requirement. Keep operational boilerplate proportional to the functionality
+it provides; do not accumulate defensive conditionals and status checks simply
+because an agent can generate or explain them. Prefer readability and reuse of
+existing mechanisms. A broader restructuring of existing bookkeeping should be
+considered separately, not smuggled into a bug fix.
+
+The primary CLI use case is queuing a set of well-defined program invocations.
+A command should be copyable after `submit QUEUE --` with the same shell quoting
+as the original invocation. This interface receives argv from the submitting
+shell, not arbitrary unprocessed Bash source. Expansions and operators handled
+by the submitting shell cannot be recovered or deferred automatically. Document
+that boundary rather than adding special escaping, another parser, or validation
+of arbitrary shell expressions. Preserve the existing explicit shell-command
+forms for callers who intentionally need them.
+
+## 5. Examples of the intended tradeoffs
 
 | Situation | Prefer | Avoid without explicit request |
 |---|---|---|
@@ -112,7 +131,7 @@ These are examples of decision-making, not instructions to implement every
 feature in the table. Existing code and explicit maintainer requests determine
 implementation scope.
 
-## 5. Verification and review
+## 6. Verification and review
 
 Development-time tests are valuable and do not need to become production
 runtime checks. Use focused regression tests for observable bugs, compatibility,
@@ -127,7 +146,7 @@ its proposed remedy: finding a defect is not authorization for an expensive,
 strict, or architecture-changing solution. Release blockers should be tied to
 concrete material user impact, not the absence of an ideal guarantee.
 
-## 6. Relationship to planning documents
+## 7. Relationship to planning documents
 
 The July 2026 audit under `docs/planning/` remains useful evidence and a source
 of candidate improvements. Its historical implementation prescriptions, including

@@ -24,6 +24,14 @@ reviews, audit findings, or implementation plans.
   are implemented. An audit recommendation, general bug-fix request, or approval
   of unrelated work is not that request. Even when requested, keep the normal
   execution path free of unnecessary overhead and redundant checks.
+- Human-readable generated Bash is a core product feature. Prefer simple,
+  inspectable scripts over defensive scaffolding. The CLI's `submit ... --`
+  interface is for ordinary program invocations with normal shell quoting,
+  not deferred evaluation of arbitrary shell source. Document this boundary;
+  do not add a parser, escaping conventions, or runtime checks to emulate Bash.
+- Preserve existing safeguards and recovery fallbacks. The policy against new
+  hardening is not authorization to remove protections already in place. Use
+  explicit `else` branches where they clarify mutually exclusive paths.
 - This does not prohibit ordinary bug fixes using existing information, correct
   shell argument construction, or honoring the existing contract. Be especially
   careful with destructive operations: do not guess which queue to terminate.

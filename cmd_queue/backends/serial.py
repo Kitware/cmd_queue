@@ -116,10 +116,11 @@ class BashJob(base_queue.Job):
         tags: Optional[Any] = None,
         allow_indent: bool = True,
         cwd: Optional[str] = None,
-        worker: Optional[str] = None,
         preamble: List[str] | str | None = None,
         setup: List[str] | str | None = None,
         teardown: List[str] | str | None = None,
+        *,
+        worker: Optional[str] = None,
         **kwargs: Any,
     ) -> None:
         self.name = name

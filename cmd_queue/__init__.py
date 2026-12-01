@@ -147,17 +147,17 @@ Example:
     ### Run Queue: cmdq_unnamed_000_... with 3 jobs
     tmux new-session -d -s cmdq_unnamed_000_... "bash"
     tmux send -t cmdq_unnamed_... \
-        "source ...sh" \
+        'source ...sh' \
         Enter
     ### Run Queue: cmdq_unnamed_001_... with 4 jobs
     tmux new-session -d -s cmdq_unnamed_001_... "bash"
     tmux send -t cmdq_unnamed_001_... \
-        "source ...sh" \
+        'source ...sh' \
         Enter
     ### Run Queue: cmdq_unnamed_002_... with 1 jobs
     tmux new-session -d -s cmdq_unnamed_002_... "bash"
     tmux send -t cmdq_unnamed_... \
-        "source ...sh" \
+        'source ...sh' \
         Enter
     echo "Spread jobs across 3 tmux workers"
     >>> # The slurm queue is very simple, it just constructs one bash file that is the

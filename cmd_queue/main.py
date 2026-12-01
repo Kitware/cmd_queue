@@ -128,9 +128,10 @@ def _known_queue_names(dpath: Any) -> 'list[str]':
 def _reconstruct_bash(command: 'str | Sequence[str] | None') -> str:
     """Rebuild the bash line a user meant from the argv they typed.
 
-    A sequence of two or more arguments is joined with shell quoting, so the
-    command the worker runs receives exactly the argv that was typed. A single
-    argument is used verbatim: the user quoted a bash line themselves
+    A sequence of two or more arguments is joined with shell quoting to
+    preserve the argv received from the submitting shell, not its source
+    text or expansion rules. A single argument is used verbatim: the user
+    quoted a bash line themselves
     (``-- 'cowsay MOO && sleep 1'``), and quoting it again would hand bash one
     enormous word and a `command not found`.
 
@@ -337,7 +338,7 @@ class CmdQueueCLI(kwconf.ModalCLI):
         cmd_queue new "my_queue"
 
         # Submit a job to it
-        cmd_queue submit "my_queue" --  echo "\"my first job\""
+        cmd_queue submit "my_queue" --  echo "my first job"
 
         # Show the generated script
         cmd_queue show "my_queue"
@@ -350,7 +351,7 @@ class CmdQueueCLI(kwconf.ModalCLI):
         for item in "${items[@]}"; do
 
             # For each item, we create a job to be run in the queue
-            cmd_queue submit "my_queue" --  echo "\"process output for --item=$item\""
+            cmd_queue submit "my_queue" --  echo "process output for --item=$item"
         done
 
         # Show the generated script
@@ -471,13 +472,9 @@ class CmdQueueCLI(kwconf.ModalCLI):
 
             qname = config['qname']
             if qname:
-                session_ids = [
-                    sid
-                    for sid in session_ids
-                    if sid.startswith(
-                        (f'cmdq_{qname}_', f'cmdq-monitor-{qname}_')
-                    )
-                ]
+                from cmd_queue.util.util_tmux import scoped_session_ids
+
+                session_ids = scoped_session_ids(session_ids, qname)
 
             scope = f'queue {qname!r}' if qname else 'all queues'
             if not session_ids:
@@ -514,19 +511,23 @@ class CmdQueueCLI(kwconf.ModalCLI):
             check `$?` rather than parse the monitor's output.
             """
             queue = config._build_queue()
-            queue.run()
-            try:
-                state = queue.read_state()
-            except Exception:  # noqa: BLE001
-                return 0
-            if not state.get('total', 0):
+            state = queue.run()
+            if not queue.num_real_jobs:
                 import rich
 
                 rich.print(
                     '[yellow]warning[/yellow]: the queue was empty; nothing ran'
                 )
-                return 0
-            return 1 if state.get('failed', 0) else 0
+            if not isinstance(state, dict):
+                try:
+                    state = queue.read_state()
+                except Exception:  # noqa: BLE001
+                    state = None  # Best effort when no outcome is available.
+            if isinstance(state, dict):
+                exitcode = int(bool(state.get('failed')))
+            else:
+                exitcode = 0
+            return exitcode
 
     class monitor(CommonConfig):
         """
@@ -652,9 +653,11 @@ class CmdQueueCLI(kwconf.ModalCLI):
             help=ub.paragraph(
                 """
             Name of the worker to run this job in (tmux backend only). Jobs
-            sharing a worker name run in that one tmux session, in submission
-            order, and the session is named for it -- `cmdq_<queue>_<worker>`
-            rather than `cmdq_<queue>_<NNN>` -- so `C-b s` lists work by name.
+            sharing a worker name run in one tmux session, in submission order
+            where dependencies permit. The session is named for it --
+            `cmdq_<queue>_<worker>` rather than `cmdq_<queue>_<NNN>` --
+            so the tmux session list shows work by name. Dots in worker names
+            appear as %2E because tmux would otherwise rewrite them.
             Named workers are in addition to `--workers`, which sizes the pool
             the unnamed jobs are spread across. Other backends ignore it.
             """
@@ -668,13 +671,14 @@ class CmdQueueCLI(kwconf.ModalCLI):
             nargs='*',
             help=ub.paragraph(
                 """
-            Specifies the bash command to queue. Write it after `--`, exactly
-            as it would be typed into bash: everything following the first
-            bare `--` is taken as the job and is never parsed as an argument
-            to this CLI, so a job may carry flags of its own. The arguments
-            are rejoined with shell quoting, so the command receives the argv
-            that was typed. A single argument is used verbatim, which is how
-            a quoted bash line (`-- 'a && b'`) keeps its operators.
+            Put an ordinary CLI invocation after `--` using normal shell
+            quoting, with no additional escaping for cmd_queue. The remaining
+            arguments belong to the job, not this CLI, and are reconstructed
+            with shell quoting. Your shell processes expansions, pipes and
+            redirections before cmd_queue sees the arguments; `--` does not
+            defer those operations. Use a script or explicit `bash -c` if
+            needed. For compatibility a single argument is used verbatim
+            as a shell command.
             """
             ),
         )
@@ -730,9 +734,10 @@ class CmdQueueCLI(kwconf.ModalCLI):
             # The job's argv was taken out of the command line before the
             # parser ran (see _split_command_tail), so it arrives here rather
             # than in config['command'].
-            command = config['command']
             if _COMMAND_TAIL is not None:
                 command = list(_COMMAND_TAIL)
+            else:
+                command = config['command']
             if not config['qname'] and command:
                 # `cmd_queue submit --jobname job1 -- myqueue echo hi` puts the
                 # queue name after the `--` (tests/test_cli.py writes it that
@@ -888,9 +893,11 @@ def main(argv: Sequence[str] | str | None = None, **kwargs: Any) -> Any:
     """The console entry point.
 
     Takes the job's argv off a ``submit`` command line before the parser
-    runs, so a command can be written the way it would be typed into bash --
-    ``cmd_queue submit Q --jobname sri -- python -m thing --flag=1`` -- with
-    no escaping and no argument of the job's mistaken for one of ours.
+    runs, so an ordinary CLI invocation can be copied after ``--`` using
+    normal shell quoting, with no additional escaping for cmd_queue:
+    ``cmd_queue submit Q --jobname sri -- python -m thing --flag=1``.
+    The submitting shell has already processed expansions and operators;
+    the tail is an argv, not the original shell source.
     """
     import shlex
     import sys
@@ -900,8 +907,13 @@ def main(argv: Sequence[str] | str | None = None, **kwargs: Any) -> Any:
         argv = sys.argv[1:]
     elif isinstance(argv, str):
         argv = shlex.split(argv)
-    head, _COMMAND_TAIL = _split_command_tail(argv)
-    return CmdQueueCLI.main(argv=head, **kwargs)
+    head, tail = _split_command_tail(argv)
+    previous_tail = _COMMAND_TAIL
+    _COMMAND_TAIL = tail
+    try:
+        return CmdQueueCLI.main(argv=head, **kwargs)
+    finally:
+        _COMMAND_TAIL = previous_tail
 
 
 if __name__ == '__main__':

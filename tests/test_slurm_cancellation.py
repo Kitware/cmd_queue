@@ -156,3 +156,56 @@ def test_rejected_dependency_cleanup_does_not_claim_cancellation(
     assert queue.monitor(headless=True) == {
         'passed': 0, 'failed': 1, 'skipped': 0, 'total': 1,
     }
+
+
+def test_rejected_submission_reports_failure_without_aborting_other_jobs(tmp_path, monkeypatch):
+    queue = _queue(tmp_path, 'rejected', 'other')
+    queue.jobid_fpath.write_text(json.dumps({'JOB_000': None, 'JOB_001': 101}))
+    calls = []
+
+    def command(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd.startswith('squeue '):
+            # Another queue owns this matching job name. Don't cancel it.
+            return _CommandResult(_HEADER + '999 debug other user PD 0:00 1 (DependencyNeverSatisfied)\n')
+        if cmd.startswith('scontrol show job '):
+            assert shlex.split(cmd)[3] == '101'
+            return _CommandResult('JobId=101 JobState=COMPLETED ExitCode=0:0\n')
+        if cmd.startswith('scancel '):
+            return _CommandResult()
+        raise AssertionError(cmd)
+
+    monkeypatch.setattr(ub, 'cmd', command)
+    result = queue.monitor(headless=True, onfail='kill')
+    assert result == {'passed': 1, 'failed': 1, 'skipped': 0, 'total': 2}
+    assert [c for c in calls if c.startswith('scancel ')] == ['scancel 101']
+
+
+def test_missing_submission_ids_keep_explicit_kill_fallback(tmp_path, monkeypatch):
+    queue = _queue(tmp_path, 'dependent')
+    queue.jobid_fpath = None
+    calls = []
+    monkeypatch.setattr(ub, 'cmd', lambda cmd, **kw: calls.append(cmd))
+    queue.kill()
+    assert calls == ['scancel --name=dependent']
+
+
+def test_no_submission_ids_keep_dependency_cleanup(tmp_path, monkeypatch):
+    monkeypatch.setattr('time.sleep', lambda _: None)
+    queue = _queue(tmp_path, 'dependent')
+    queue.jobid_fpath = None
+    calls = []
+
+    def command(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd.startswith('squeue '):
+            if len(calls) == 1:
+                return _CommandResult(_HEADER + '999 debug dependent user PD 0:00 1 (DependencyNeverSatisfied)\n')
+            return _CommandResult(_HEADER)
+        if cmd.startswith('scancel '):
+            return _CommandResult()
+        raise AssertionError(cmd)
+
+    monkeypatch.setattr(ub, 'cmd', command)
+    assert queue.monitor(headless=True) == {}
+    assert any(shlex.split(cmd) == ['scancel', '999'] for cmd in calls)

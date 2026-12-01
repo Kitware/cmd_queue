@@ -17,7 +17,7 @@ Dependency-blocked jobs remain skipped when the monitor cancels them to clear
 with no evidence of an unsatisfiable dependency counts cancellation as failed.
 Both controller queries and the accounting fallback use this rule.
 
-### The CLI takes a command the way bash does
+### The CLI accepts ordinary invocations without extra escaping
 
 Everything after the first bare `--` on a `cmd_queue submit` line is now the
 job, and it is taken off the command line before the parser runs. Three
@@ -30,8 +30,10 @@ things follow:
   3.13, where argparse rejected `--jobname X -- cmd`, and where a positional
   with `nargs='*'` overwrote a `--command=...` value with an empty list --
   the command was silently dropped and an empty job was queued.
-* The arguments are rejoined with shell quoting, so the worker runs the argv
-  that was typed. A single argument is used verbatim, so the documented
+* The arguments are rejoined with shell quoting, preserving the argv received
+  from the submitting shell. This is not deferred interpretation of arbitrary
+  shell source: expansions, pipes and redirections are processed by that shell.
+  A single argument is used verbatim, so the documented
   `cmd_queue submit q -- 'cowsay MOO && sleep 1'` runs a bash line rather
   than being quoted whole into `command not found`.
 
@@ -45,8 +47,10 @@ that refuses a job -- an unsatisfiable `--gres`, a bad partition -- sets no
 variable, so the file came out as `"JOB_052": ,` and could not be parsed at
 all: one rejected job took the monitor down for every job in the queue, with
 a `JSONDecodeError` naming a character offset. The dump now defaults to
-`null`, so the file stays readable, unsubmitted jobs show as `not-submitted`
-rather than `unknown`, and the queue says how many never made it and which.
+`null`, so the file stays readable. Unsubmitted jobs retain their
+`not-submitted` status but contribute to the failed count. The queue says
+how many never made it and which; successfully submitted jobs are still
+monitored.
 
 ### The CLI says less, says it better, and starts faster
 
@@ -68,8 +72,11 @@ rather than `unknown`, and the queue says how many never made it and which.
   report one line and exit 2 instead of raising a traceback.
 * **`new` says when it replaces a queue** that still had jobs in it.
 * **`cleanup` takes an optional queue name** and kills only that queue's
-  sessions. It also lists what it is about to kill instead of dumping every
-  tmux session on the machine, including ones it will not touch.
+  sessions identifiable by their standard IDs or the existing active manifest.
+  Ambiguous older session names without a manifest are left alone by scoped
+  cleanup; the unscoped cleanup command remains available. It lists what it
+  is about to kill instead of dumping every tmux session on the machine,
+  including ones it will not touch.
 * **`list` reports queues, job counts and modification times**, newest
   first, rather than a list of file paths.
 
@@ -78,7 +85,9 @@ rather than `unknown`, and the queue says how many never made it and which.
 `submit(..., worker='<name>')`, or `--worker <name>` on the CLI, is a
 constraint on placement: every job carrying that name runs in one tmux
 session named for it -- `cmdq_<queue>_<name>` rather than
-`cmdq_<queue>_<NNN>` -- in submission order, whatever `--workers` says.
+`cmdq_<queue>_<NNN>` -- in submission order where dependencies permit,
+whatever `--workers` says. Dots in labels appear as `%2E` in session IDs
+to avoid tmux rewriting them to underscores.
 Named workers are in addition to `--workers`, which sizes the pool the
 unnamed jobs are spread across, so asking for a name never competes with
 another job for a slot. `C-b s` and the monitor then list work by name.
@@ -95,7 +104,8 @@ Other backends accept the argument and ignore it.
 ### `cmd_queue run` reports failure in its exit code
 
 It returns 1 when any job in the queue failed, and warns when the queue was
-empty. It previously exited 0 after printing `Queue complete: FAILED`, so
+empty. Unavailable outcome information retains best-effort semantics.
+It previously exited 0 after printing `Queue complete: FAILED`, so
 anything scripted on top had to parse the monitor's output. `python -m
 cmd_queue` now exits with that status too.
 
