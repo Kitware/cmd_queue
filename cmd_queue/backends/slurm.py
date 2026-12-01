@@ -609,15 +609,10 @@ class SlurmQueue(base_queue.Queue):
         status['slurmd_running'] = False
         import psutil
 
-        for p in psutil.process_iter():
-            if p.name() == 'slurmd':
+        for p in psutil.process_iter(['name', 'status', 'create_time']):
+            if p.info['name'] == 'slurmd':
                 status['slurmd_running'] = True
-                info['slurmd_info'] = {
-                    'pid': p.pid,
-                    'name': p.name(),
-                    'status': p.status(),
-                    'create_time': p.create_time(),
-                }
+                info['slurmd_info'] = {'pid': p.pid, **p.info}
                 break
         status['squeue_working'] = ub.cmd('squeue')['ret'] == 0
 
@@ -644,9 +639,8 @@ class SlurmQueue(base_queue.Queue):
         if ub.find_exe('squeue'):
             import psutil
 
-            slurmd_running = any(
-                p.name() == 'slurmd' for p in psutil.process_iter()
-            )
+            processes = psutil.process_iter(['name'])
+            slurmd_running = any(p.info['name'] == 'slurmd' for p in processes)
             if slurmd_running:
                 squeue_working = ub.cmd('squeue')['ret'] == 0
                 if squeue_working:

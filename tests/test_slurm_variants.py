@@ -24,6 +24,22 @@ def _extract_wrap_payload(sbatch_args):
     return payload
 
 
+def test_slurm_availability_tolerates_a_disappearing_process(monkeypatch):
+    import os
+
+    import psutil
+    import ubelt as ub
+
+    def vanished(process):
+        raise psutil.NoSuchProcess(process.pid)
+
+    monkeypatch.setattr(ub, 'find_exe', lambda name: '/bin/squeue')
+    monkeypatch.setattr(psutil, 'pids', lambda: [os.getpid()])
+    monkeypatch.setattr(psutil.Process, 'name', vanished)
+
+    assert not SlurmQueue.is_available()
+
+
 def test_slurm_wrap_contains_global_then_job_preamble_then_command():
     # Global preamble: specified on the queue
     global_preamble = ['echo GLOBAL1', 'echo GLOBAL2']
