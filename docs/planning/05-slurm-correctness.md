@@ -1,5 +1,10 @@
 # Phase 5: slurm backend correctness
 
+> **Historical repair proposals:** subject to the [development principles](../development-principles.md).
+> Do not turn optional accounting into a requirement or add extra scheduler
+> queries, retries, or failure policies solely to establish certainty. Keep
+> permissive behavior when information is unavailable.
+
 **Goal:** Fix verified defects in `cmd_queue/backends/slurm.py` and
 `cmd_queue/slurmify.py`. Highest-impact clusters: (a) squeue scraping that
 crashes real monitors, (b) out-of-the-box malformed sbatch lines,

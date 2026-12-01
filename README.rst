@@ -73,13 +73,39 @@ Bash / CLI
    cmd_queue new "my_queue"
 
    # Add jobs; the double dash forwards the remaining arguments to the job
-   cmd_queue submit "my_queue" --  echo "\"do work\""
-   cmd_queue submit "my_queue" --name="post" --depends="my_queue-job-0" -- \
-       echo "\"after first job\""
+   cmd_queue submit "my_queue" --jobname=first -- echo "do work"
+   cmd_queue submit "my_queue" --jobname=post --depends=first -- \
+       echo "after first job"
 
    # Inspect and then execute
    cmd_queue show "my_queue"
    cmd_queue run "my_queue" --backend=serial
+
+Submitting ordinary CLI invocations
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Copy a normal command after ``cmd_queue submit QUEUE --`` using the same
+quoting you would use when running it directly. No additional escaping is
+needed for cmd_queue. For example:
+
+.. code:: bash
+
+   cmd_queue submit my_queue -- python train.py --name="my experiment" \
+       --config='{"lr": 0.001}'
+
+The goal is to queue well-defined CLI invocations, not arbitrary shell
+programs. cmd_queue receives arguments from the submitting shell, not the
+original command text. The shell handles variable expansion, globbing, command
+substitution, pipes, and redirection before cmd_queue sees its arguments.
+For example, an unquoted ``> output.log`` redirects the submit command itself;
+it does not redirect the queued job. An unquoted glob expands in the submitting
+shell's current directory, not the worker's directory.
+
+If a job genuinely needs deferred shell logic, put that logic in a script
+and queue the script, or invoke ``bash -c`` explicitly. The existing
+single-argument form (e.g., ``-- 'echo hello && echo world'``) is also
+supported as a verbatim shell command. Ordinary program invocations do not
+need that form.
 
 Additional usage examples – including tmux and slurm execution – live in the
 module docstrings (``cmd_queue.__init__``) and the online documentation.

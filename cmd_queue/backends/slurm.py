@@ -72,6 +72,12 @@ def _unit_registery() -> Any:
     return reg
 
 
+def _sinfo_version() -> str:
+    # ub.cmd captures text by default.
+    stdout = cast(str, ub.cmd('sinfo --version').stdout)
+    return stdout.strip().split(' ')[1]
+
+
 def _coerce_mem_megabytes(mem: Union[int, str]) -> int:
     """
     Transform input into an integer representing amount of megabytes.
@@ -587,6 +593,7 @@ class SlurmQueue(base_queue.Queue):
         self._sbatch_flags = ub.udict(kwargs) & SLURM_SBATCH_FLAGS  # ty: ignore[unsupported-operator]
         self._include_monitor_metadata = True
         self.jobid_fpath = None
+        self._submitted_jobids: Optional[Dict[str, Any]] = None
 
         if preamble:
             self.add_preamble_command(preamble)
@@ -603,15 +610,10 @@ class SlurmQueue(base_queue.Queue):
         status['slurmd_running'] = False
         import psutil
 
-        for p in psutil.process_iter():
-            if p.name() == 'slurmd':
+        for p in psutil.process_iter(['name', 'status', 'create_time']):
+            if p.info['name'] == 'slurmd':
                 status['slurmd_running'] = True
-                info['slurmd_info'] = {
-                    'pid': p.pid,
-                    'name': p.name(),
-                    'status': p.status(),
-                    'create_time': p.create_time(),
-                }
+                info['slurmd_info'] = {'pid': p.pid, **p.info}
                 break
         status['squeue_working'] = ub.cmd('squeue')['ret'] == 0
 
@@ -621,11 +623,7 @@ class SlurmQueue(base_queue.Queue):
             import json
 
             status['sinfo_working'] = True
-            # ub.cmd().stdout is typed ``str | bytes | None`` but returns
-            # a populated str here (default ``output=True``).
-            status['sinfo_version_str'] = (
-                ub.cmd('sinfo --version').stdout.strip().split(' ')[1]  # ty: ignore[unresolved-attribute, invalid-argument-type]
-            )
+            status['sinfo_version_str'] = _sinfo_version()
             sinfo_out = json.loads(sinfo['out'])
             nodes = sinfo_out['nodes']
             node_states = [node['state'] for node in nodes]
@@ -642,19 +640,15 @@ class SlurmQueue(base_queue.Queue):
         if ub.find_exe('squeue'):
             import psutil
 
-            slurmd_running = any(
-                p.name() == 'slurmd' for p in psutil.process_iter()
-            )
+            processes = psutil.process_iter(['name'])
+            slurmd_running = any(p.info['name'] == 'slurmd' for p in processes)
             if slurmd_running:
                 squeue_working = ub.cmd('squeue')['ret'] == 0
                 if squeue_working:
                     # Check if nodes are available or down
                     # note: the --json command is not available in
                     # slurm-wlm 19.05.5, but it is in slurm-wlm 21.08.5
-                    sinfo_version_str = (
-                        ub.cmd('sinfo --version').stdout.strip().split(' ')[1]  # ty: ignore[unresolved-attribute, invalid-argument-type]
-                    )
-                    sinfo_major_version = int(sinfo_version_str.split('.')[0])  # ty: ignore[invalid-argument-type]
+                    sinfo_major_version = int(_sinfo_version().split('.')[0])
                     if sinfo_major_version < 21:
                         # Dont check in this case
                         return True
@@ -694,7 +688,7 @@ class SlurmQueue(base_queue.Queue):
 
         return False
 
-    def submit(  # ty: ignore[invalid-method-override]
+    def submit(  # ty: ignore[incompatible-method-override]
         self,
         command: str,
         preamble: Optional[Union[str, List[str]]] = None,
@@ -816,8 +810,15 @@ class SlurmQueue(base_queue.Queue):
             # allow us to track them in the monitor.
             from cmd_queue.util import util_bash
 
+            # `${VAR:-null}`, not `$VAR`: an sbatch that fails submits no job
+            # and leaves its variable empty, and a bare `$VAR` then writes
+            # `"JOB_052": ,` -- a file that cannot be parsed at all. One
+            # rejected job (an unsatisfiable --gres, say) would take down the
+            # monitor for the whole queue with a JSONDecodeError pointing at a
+            # character offset. `null` keeps the file readable and says which
+            # jobs never made it.
             json_fmt_parts = [
-                (job_varname, '%s', '$' + job_varname)
+                (job_varname, '%s', '${' + job_varname + ':-null}')
                 for job_varname in self.jobname_to_varname.values()
             ]
             self.jobid_fpath = self.fpath.augment(ext='.jobids.json')
@@ -860,6 +861,7 @@ class SlurmQueue(base_queue.Queue):
         """
         if not self.is_available():
             raise Exception('slurm backend is not available')
+        self._submitted_jobids = None
         self.log_dpath.ensuredir()
         self.write()
         manifest_path = self._write_monitor_manifest()
@@ -885,19 +887,34 @@ class SlurmQueue(base_queue.Queue):
                 if onexit:
                     extra_args.append(f'--onexit={onexit}')
                 side_session = f'cmdq-monitor-{self.queue_id}'
+                import subprocess
+                import warnings
+
                 from rich import print as rich_print
 
-                rich_print(
-                    f'[dim]Spawned attachable monitor in tmux session[/dim] '
-                    f'{side_session} [dim](press [a] to attach)[/dim]'
-                )
-                _tmux.spawn_monitor_session(
-                    session_name=side_session,
-                    manifest_path=manifest_path,
-                    attach=False,
-                    verbose=0,
-                    extra_args=extra_args,
-                )
+                try:
+                    _tmux.spawn_monitor_session(
+                        session_name=side_session,
+                        manifest_path=manifest_path,
+                        attach=False,
+                        verbose=0,
+                        extra_args=extra_args,
+                    )
+                except (
+                    OSError,
+                    RuntimeError,
+                    subprocess.CalledProcessError,
+                ) as ex:
+                    warnings.warn(
+                        f'Unable to start side monitor: {ex}; '
+                        'falling back to inline monitor.'
+                    )
+                    side_session = None
+                else:
+                    rich_print(
+                        f'[dim]Spawned attachable monitor in tmux session[/dim] '
+                        f'{side_session} [dim](press [a] to attach)[/dim]'
+                    )
             else:
                 import warnings
 
@@ -994,6 +1011,11 @@ class SlurmQueue(base_queue.Queue):
         """
         Monitor progress until the jobs are done.
 
+        Cancelled jobs count as failures. Jobs cancelled to clear an
+        unsatisfiable dependency count as skipped when this monitor issued
+        the cancellation or Slurm retains ``DependencyNeverSatisfied`` as
+        the reason. A cancellation with no such evidence counts as failed.
+
         Owns post-run cleanup so that whether the monitor runs inline or
         in a separate process (tmux monitor backend, ``cmd_queue
         monitor`` CLI), the same finalization happens.
@@ -1043,10 +1065,12 @@ class SlurmQueue(base_queue.Queue):
         )
 
         jobid_history = set()
+        dependency_cancellations = set()
 
         num_at_start = None
 
         job_status_table = None
+        submitted_ids: set[str] = set()
         if self.jobid_fpath is not None:
 
             class UnableToMonitor(Exception): ...
@@ -1056,13 +1080,37 @@ class SlurmQueue(base_queue.Queue):
 
                 if not self.jobid_fpath.exists():
                     raise UnableToMonitor
-                jobid_lut = json.loads(self.jobid_fpath.read_text())
+                try:
+                    jobid_lut = json.loads(self.jobid_fpath.read_text())
+                except json.JSONDecodeError as ex:
+                    # Older queues, or a partially written file.
+                    print(
+                        f'ERROR: {self.jobid_fpath} is not readable JSON '
+                        f'({ex}); the monitor cannot follow this queue'
+                    )
+                    raise UnableToMonitor from ex
+                self._submitted_jobids = jobid_lut
+                submitted_ids = {str(jid) for jid in jobid_lut.values() if jid}
+                unsubmitted = [
+                    varname
+                    for varname, job_id in jobid_lut.items()
+                    if job_id in (None, '')
+                ]
+                if unsubmitted:
+                    # sbatch refused these. Say so here: the alternative is a
+                    # queue that appears to run with silently missing work.
+                    print(
+                        f'ERROR: {len(unsubmitted)} of {len(jobid_lut)} jobs '
+                        'were never submitted (sbatch returned no job id): '
+                        + ', '.join(unsubmitted[:8])
+                        + (' ...' if len(unsubmitted) > 8 else '')
+                    )
                 job_status_table = [
                     {
                         'job_varname': job_varname,
                         'job_id': job_id,
-                        'status': 'unknown',
-                        'needs_update': True,
+                        'status': 'unknown' if job_id else 'not-submitted',
+                        'needs_update': bool(job_id),
                     }
                     for job_varname, job_id in jobid_lut.items()
                 ]
@@ -1073,11 +1121,12 @@ class SlurmQueue(base_queue.Queue):
             import rich
 
             assert job_status_table is not None
-            # Terminal slurm states (besides COMPLETED/CANCELLED) that mean the
+            # Terminal slurm states (besides COMPLETED) that mean the
             # job is done and failed -- treat them as terminal so the monitor
             # neither hangs waiting nor mislabels them. ``str.startswith`` takes a
             # tuple of prefixes.
             TERMINAL_FAIL = (
+                'CANCELLED',
                 'FAILED',
                 'TIMEOUT',
                 'NODE_FAIL',
@@ -1121,7 +1170,10 @@ class SlurmQueue(base_queue.Queue):
                         rich.print(f'[green] Completed job: {name}')
                         row['status'] = 'passed'
                         row['needs_update'] = False
-                    elif state.startswith('CANCELLED'):
+                    elif state.startswith('CANCELLED') and (
+                        str(job_id) in dependency_cancellations
+                        or info.get('Reason') == 'DependencyNeverSatisfied'
+                    ):
                         rich.print(f'[yellow] Skip job: {name}')
                         row['status'] = 'skipped'
                         row['needs_update'] = False
@@ -1155,11 +1207,15 @@ class SlurmQueue(base_queue.Queue):
                 # https://rich.readthedocs.io/en/stable/live.html
                 info = ub.cmd('squeue --format="%i %P %j %u %t %M %D %R"')
                 stream = io.StringIO(info['out'])
-                df = pd.read_csv(stream, sep=' ')
+                df = pd.read_csv(stream, sep=' ', dtype={'JOBID': str})
 
-                # Only include job names that this queue created
-                job_names = [job.name for job in self.jobs]
-                df = df[df['NAME'].isin(job_names)]
+                # When submission IDs are available, scope the existing
+                # scheduler query to this run rather than ambiguous job names.
+                if job_status_table is not None:
+                    df = df[df['JOBID'].isin(submitted_ids)]
+                else:
+                    job_names = [job.name for job in self.jobs]
+                    df = df[df['NAME'].isin(job_names)]
                 jobid_history.update(df['JOBID'])
 
                 num_running = (df['ST'] == 'R').sum()
@@ -1176,8 +1232,10 @@ class SlurmQueue(base_queue.Queue):
                         df['NODELIST(REASON)'] == '(DependencyNeverSatisfied)'
                     ]
                     if len(broken_jobs):
-                        for name in broken_jobs['NAME']:
-                            ub.cmd(f'scancel --name="{name}"')
+                        for job_id in broken_jobs['JOBID']:
+                            cancelled = ub.cmd(f'scancel "{job_id}"')
+                            if cancelled['ret'] == 0:
+                                dependency_cancellations.add(str(job_id))
 
             if num_at_start is None:
                 num_at_start = len(df)
@@ -1188,7 +1246,9 @@ class SlurmQueue(base_queue.Queue):
                     [row['status'] for row in job_status_table]
                 )
                 state.setdefault('passed', 0)
-                state.setdefault('failed', 0)
+                state['failed'] = state.get('failed', 0) + state.get(
+                    'not-submitted', 0
+                )
                 state.setdefault('skipped', 0)
                 state.setdefault('pending', 0)
                 state.setdefault('unknown', 0)
@@ -1267,15 +1327,18 @@ class SlurmQueue(base_queue.Queue):
             counts = ub.dict_hist([row['status'] for row in job_status_table])
             for key in ('passed', 'failed', 'skipped'):
                 agg_state[key] = counts.get(key, 0)
+            agg_state['failed'] += counts.get('not-submitted', 0)
             agg_state['total'] = len(job_status_table)
 
         try:
-            import sys
             import time as _time
 
             from rich.console import Group
 
+            finished = False
+
             def _build_renderable() -> Any:
+                nonlocal finished
                 table, finished = update_status_table()
                 hint = (
                     _attach_hint_renderable(side_session)
@@ -1298,11 +1361,11 @@ class SlurmQueue(base_queue.Queue):
                         break
                     _time.sleep(refresh_rate)
             else:
-                use_keys = side_session is not None and sys.stdin.isatty()
                 _run_live_with_attach(
                     build_renderable=_build_renderable,
                     refresh_rate=refresh_rate,
-                    side_session=side_session if use_keys else None,
+                    side_session=side_session,
+                    has_tmux_workers=False,
                 )
             _update_agg_state()
         except KeyboardInterrupt:
@@ -1315,16 +1378,29 @@ class SlurmQueue(base_queue.Queue):
 
         # Slurm has no idle sessions to clean up on success, so onfail='kill'
         # only fires when there are observed failures.
-        if onfail == 'kill' and agg_state.get('failed'):
+        if finished and onfail == 'kill' and agg_state.get('failed'):
             self.kill()
         return agg_state
 
     def kill(self) -> None:
-        cancel_commands = []
-        for job in self.jobs:
-            cancel_commands.append(f'scancel --name="{job.name}"')
-        for cmd in cancel_commands:
-            ub.cmd(cmd, verbose=2)
+        import json
+        import shlex
+
+        jobids = getattr(self, '_submitted_jobids', None)
+        if jobids is None and self.jobid_fpath is not None:
+            try:
+                jobids = json.loads(self.jobid_fpath.read_text())
+            except (OSError, ValueError):
+                pass
+        if isinstance(jobids, dict):
+            ids = [str(job_id) for job_id in jobids.values() if job_id]
+            if ids:
+                ub.cmd('scancel ' + shlex.join(ids), verbose=2)
+        else:
+            # Preserve the historical recovery path for queues without an
+            # available submission map (including older manifests).
+            for job in cast(List[SlurmJob], self.jobs):
+                ub.cmd('scancel --name=' + shlex.quote(job.name), verbose=2)
 
     def read_state(self) -> Dict[str, Any]:
         # Not possible to get full info, but we probably could do better than
@@ -1375,8 +1451,9 @@ class SlurmQueue(base_queue.Queue):
         self._include_monitor_metadata = False
         jobid_fpath = manifest.get('jobid_fpath')
         self.jobid_fpath = ub.Path(jobid_fpath) if jobid_fpath else None
+        self._submitted_jobids = None
         self.unused_kwargs = {}
-        # The reconstructed jobs only need a name for kill() (scancel --name).
+        # Names support the best-effort monitor when the ID file is absent.
         self.jobs = [
             SlurmJob(command='', name=name)
             for name in manifest.get('job_names', [])

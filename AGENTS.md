@@ -2,6 +2,46 @@
 
 This guide orients AI coding agents and developers working in this repository. It applies to the entire repo (no nested AGENTS files).
 
+## Maintainer Design Policy (read before proposing or implementing fixes)
+
+`cmd_queue` is a practical command execution tool, not a verification engine.
+User experience, throughput, compatibility, and tolerance of imperfect environments
+are first-class requirements, alongside correctness. Follow
+[the development principles](docs/development-principles.md) when interpreting
+reviews, audit findings, or implementation plans.
+
+- Prefer making an operation work over introducing another reason to reject it.
+  Quote or normalize inputs at the backend boundary rather than restricting
+  otherwise useful inputs. Respect explicit dependencies and placement constraints.
+- Keep execution best-effort: preserve independent jobs, partial results, detach
+  behavior, and existing user-configured failure policies. Report known failures
+  accurately using information already available; do not require proof of success.
+- **Do not introduce additional runtime work or stricter/excess validation merely
+  to improve correctness, confidence, or verifiability.** Additional runtime
+  checks, queries, polling, retries, hashing, scans, bookkeeping, fail-fast
+  policies, and new validation restrictions must be justified by a concrete user
+  benefit **and explicitly requested by the maintainer (Jon Crall)** before they
+  are implemented. An audit recommendation, general bug-fix request, or approval
+  of unrelated work is not that request. Even when requested, keep the normal
+  execution path free of unnecessary overhead and redundant checks.
+- Human-readable generated Bash is a core product feature. Prefer simple,
+  inspectable scripts over defensive scaffolding. The CLI's `submit ... --`
+  interface is for ordinary program invocations with normal shell quoting,
+  not deferred evaluation of arbitrary shell source. Document this boundary;
+  do not add a parser, escaping conventions, or runtime checks to emulate Bash.
+- Preserve existing safeguards and recovery fallbacks. The policy against new
+  hardening is not authorization to remove protections already in place. Use
+  explicit `else` branches where they clarify mutually exclusive paths.
+- This does not prohibit ordinary bug fixes using existing information, correct
+  shell argument construction, or honoring the existing contract. Be especially
+  careful with destructive operations: do not guess which queue to terminate.
+- If an improvement needs an unapproved tradeoff, document the proposal and its
+  costs, defer it, and complete the rest of the requested work. Do not turn every
+  hypothetical concern into a question, release blocker, new flag, or subsystem.
+
+Historical audit plans in `docs/planning/` are a record of findings and candidate
+repairs, not independent authorization to change these policies.
+
 ## Project Snapshot
 - **Purpose:** `cmd_queue` builds and executes DAGs of shell commands via interchangeable backends (serial, tmux, slurm, experimental Airflow) with both Python and CLI frontends.
 - **Entry points:** `cmd_queue/main.py` (and `python -m cmd_queue`) and the `cmd_queue` console script defined in `pyproject.toml`. Rich CLI scaffolding lives in `cmd_queue/cli_boilerplate.py`.

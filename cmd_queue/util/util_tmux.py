@@ -74,6 +74,63 @@ def block_deadline(label: str = 'queue', explicit: Any = None) -> Any:
     return check
 
 
+def scoped_session_ids(session_ids: List[str], qname: str) -> List[str]:
+    """Select sessions for a queue, using its existing manifest if needed.
+
+    With underscores in both queue and worker names, the old session name
+    alone cannot determine ownership. An active manifest records exact IDs,
+    including custom root IDs. For sessions without that information, retain
+    unambiguous legacy names; do not automatically kill ambiguous sessions.
+    Unscoped cleanup remains available for older/orphaned sessions.
+    """
+    import re
+
+    prefixes = (
+        f'cmdq_{qname}_',
+        f'cmdq-monitor-{qname}_',
+        f'cmdq-monitor-{qname}-',
+    )
+    candidates = [sid for sid in session_ids if sid.startswith(prefixes)]
+    owned = set()
+    unresolved = []
+    for sid in candidates:
+        if sid.startswith('cmdq_'):
+            # The numbered/named worker separator is unambiguous only when
+            # there is exactly one underscore before the standard run ID.
+            match = re.fullmatch(
+                r'cmdq_([^_]+)_[^_]+_\d{4}-\d{2}-\d{2}_[0-9a-f]{8}',
+                sid,
+            )
+        else:
+            match = re.fullmatch(
+                r'cmdq-monitor-(.+)(?:_\d{4}-\d{2}-\d{2}_|-\d{8}T\d{6}-)[0-9a-f]{8}',
+                sid,
+            )
+        if match is None:
+            unresolved.append(sid)
+        elif match.group(1) == qname:
+            owned.add(sid)
+
+    if unresolved:
+        from cmd_queue import monitor_manifest as mm
+
+        # Only ambiguous names need this lookup. Reuse the active index and
+        # manifest instead of adding registration, a scan, or tmux queries.
+        try:
+            entry = mm.read_manifest(mm.active_index_path(qname))
+            manifest = mm.read_manifest(entry['manifest_path'])
+            if manifest.get('name') == qname:
+                if manifest.get('backend') == 'tmux':
+                    owned.update(w['pathid'] for w in manifest['workers'])
+                    owned.add('cmdq-monitor-' + manifest['pathid'])
+                elif manifest.get('backend') == 'slurm':
+                    owned.add('cmdq-monitor-' + manifest['queue_id'])
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            # A missing/stale manifest must not prevent starting a queue.
+            pass
+    return [sid for sid in candidates if sid in owned]
+
+
 class tmux:
     """
     TODO:
@@ -99,7 +156,10 @@ class tmux:
 
     @staticmethod
     def _kill_session_command(target_session: str) -> str:
-        return f'tmux kill-session -t {target_session}'
+        import shlex
+
+        # tmux otherwise accepts a unique prefix or pattern as a target.
+        return 'tmux kill-session -t ' + shlex.quote('=' + target_session)
 
     @staticmethod
     def _capture_pane_command(target_session: str) -> str:
@@ -258,12 +318,9 @@ class tmux:
         print(f'Watching {label}.')
         import rich
 
-        rich.print(
-            rf'[bold]Press \[a][/bold] to attach to monitor session ({session_name})'
-        )
-        rich.print(
-            r'[bold]Press \[q][/bold] to stop watching (queue keeps running).'
-        )
+        from cmd_queue.monitor_tips import tips_renderable
+
+        rich.print(tips_renderable(session_name, title=f'Watching {label}'))
         print(f'Manual reattach anytime from another shell:\n{attach_cmd}')
 
         fd = sys.stdin.fileno()
@@ -295,6 +352,13 @@ class tmux:
                     finally:
                         # Re-enter cbreak when the user detaches back.
                         tty.setcbreak(fd)
+                elif ch in ('h', 'H', '?'):
+                    # The banner scrolls away behind job output; re-printing is
+                    # the whole feature on a plain live display, which has no
+                    # modal to open.
+                    rich.print(
+                        tips_renderable(session_name, title=f'Watching {label}')
+                    )
                 elif ch in ('q', 'Q', 'd', 'D'):
                     return
                 elif ch == '\x03':  # Ctrl-C

@@ -60,7 +60,11 @@ import ubelt as ub
 # import itertools as it
 from cmd_queue import base_queue
 from cmd_queue.backends.serial import SerialQueue
-from cmd_queue.util.util_tmux import block_deadline, tmux
+from cmd_queue.util.util_tmux import (
+    block_deadline,
+    scoped_session_ids,
+    tmux,
+)
 
 
 class TMUXMultiQueue(base_queue.Queue):
@@ -267,10 +271,24 @@ class TMUXMultiQueue(base_queue.Queue):
         """
         return bool(ub.find_exe('tmux'))
 
-    def _new_workers(self, start: int = 0) -> List[SerialQueue]:
+    def _new_workers(
+        self, start: int = 0, labels: Optional[List[Optional[str]]] = None
+    ) -> List[SerialQueue]:
+        """Build the per-worker serial queues.
+
+        Args:
+            start: index the unnamed workers are numbered from.
+            labels: one entry per worker. A string names that worker -- its
+                tmux session becomes ``cmdq_<queue>_<label>`` instead of
+                ``cmdq_<queue>_<NNN>`` -- and ``None`` leaves it numbered.
+                Dots in labels become underscores; use distinct names after
+                this normalization. Defaults to ``self.size`` numbered workers.
+        """
         import itertools as it
 
-        per_worker_environs = [self.environ] * self.size
+        if labels is None:
+            labels = [None] * self.size
+        per_worker_environs = [self.environ] * len(labels)
         if self.gpus:
             # TODO: more sophisticated GPU policy?
             per_worker_environs = [
@@ -283,17 +301,23 @@ class TMUXMultiQueue(base_queue.Queue):
                 for cvd, e in zip(it.cycle(self.gpus), per_worker_environs)
             ]
 
-        workers = [
-            SerialQueue(
-                name='{}{}_{:03d}'.format(
-                    self._tmux_session_prefix, self.name, worker_idx
-                ),
-                rootid=self.rootid,
-                dpath=self.dpath,
-                environ=e,
+        workers = []
+        for offset, (label, e) in enumerate(zip(labels, per_worker_environs)):
+            if label is None:
+                suffix = '{:03d}'.format(start + offset)
+            else:
+                # Match tmux's session-name normalization.
+                suffix = str(label).replace('.', '_')
+            workers.append(
+                SerialQueue(
+                    name='{}{}_{}'.format(
+                        self._tmux_session_prefix, self.name, suffix
+                    ),
+                    rootid=self.rootid,
+                    dpath=self.dpath,
+                    environ=e,
+                )
             )
-            for worker_idx, e in enumerate(per_worker_environs, start=start)
-        ]
         return workers
 
     def __nice__(self) -> str:
@@ -525,58 +549,133 @@ class TMUXMultiQueue(base_queue.Queue):
         # Ranks will execute sequentially, members within the
         # rank *might* be run in parallel
         ranked_job_groups = []
+        ranked_label_groups = []
         for rank, group in sorted(rankings.items()):
             subgraph = graph.subgraph(group)
-            # Only things that can run in parallel are disconnected components
-            parallel_groups = []
-            for wcc in list(nx.weakly_connected_components(subgraph)):
-                sub_subgraph = subgraph.subgraph(wcc)
-                wcc_order = list(nx.topological_sort(sub_subgraph))
-                parallel_groups.append(wcc_order)
+            # Only things that can run in parallel are disconnected components.
+            # A job may ask for a named worker. The unit that can be placed is
+            # the connected component, not the job: everything in a component
+            # depends on something else in it, and this backend keeps a
+            # component in one worker because it has no way to order across
+            # workers within a rank. So a component inherits the name its jobs
+            # asked for, and asking for two different ones in the same
+            # dependency chain is a contradiction rather than a preference.
+            labeled_groups: Dict[str, List[Any]] = {}
+            free_groups = []
+            for wcc in nx.weakly_connected_components(subgraph):
+                wanted = {
+                    w
+                    for w in (
+                        getattr(graph.nodes[n]['job'], 'worker', None)
+                        for n in wcc
+                    )
+                    if w
+                }
+                if len(wanted) > 1:
+                    raise ValueError(
+                        'jobs that depend on each other asked for different '
+                        'workers: {}'.format(sorted(wanted))
+                    )
+                if wanted:
+                    labeled_groups.setdefault(wanted.pop(), []).append(
+                        list(wcc)
+                    )
+                else:
+                    # Preserve the historical ordering for unnamed workers.
+                    sub_subgraph = subgraph.subgraph(wcc)
+                    wcc_order = list(nx.topological_sort(sub_subgraph))
+                    free_groups.append(wcc_order)
+
             # Ranked bins
             # Solve a bin packing problem to partition these into self.size groups
             from cmd_queue.util.util_algo import balanced_number_partitioning
 
             # Weighting by job heaviness would help here.
-            group_weights = list(map(len, parallel_groups))
+            group_weights = list(map(len, free_groups))
             groupxs = balanced_number_partitioning(
                 group_weights, num_parts=self.size
             )
-            rank_groups = [
-                list(ub.take(parallel_groups, gxs)) for gxs in groupxs
-            ]
-            rank_groups = [g for g in rank_groups if len(g)]
+            rank_groups = [list(ub.take(free_groups, gxs)) for gxs in groupxs]
+            rank_labels: List[Optional[str]] = [None] * len(rank_groups)
+            # Named workers are additional to `size`: asking for one is a
+            # statement about where a job runs, not about how wide the queue is.
+            for label, groups in labeled_groups.items():
+                rank_groups.append(groups)
+                rank_labels.append(label)
+            keep = [idx for idx, g in enumerate(rank_groups) if len(g)]
+            rank_labels = [rank_labels[idx] for idx in keep]
+            rank_groups = [rank_groups[idx] for idx in keep]
 
             # Reorder each group to better agree with submission order
             rank_jobs = []
-            for group in rank_groups:
-                priorities = []
-                for nodes in group:
-                    nodes_index = min(graph.nodes[n]['index'] for n in nodes)
-                    priorities.append(nodes_index)
-                final_queue_order = list(
-                    ub.flatten(ub.take(group, ub.argsort(priorities)))
-                )
+            for group, label in zip(rank_groups, rank_labels):
+                if label is not None:
+                    # WCCs remain the units of placement. Once the named
+                    # worker owns its components, sort their union once so
+                    # independent components can interleave in submission
+                    # order without violating dependency edges.
+                    final_queue_order = list(
+                        nx.lexicographical_topological_sort(
+                            subgraph.subgraph(list(ub.flatten(group))),
+                            key=lambda n: graph.nodes[n]['index'],
+                        )
+                    )
+                else:
+                    priorities = [
+                        min(graph.nodes[n]['index'] for n in nodes)
+                        for nodes in group
+                    ]
+                    final_queue_order = list(
+                        ub.flatten(ub.take(group, ub.argsort(priorities)))
+                    )
                 final_queue_jobs = [
                     graph.nodes[n]['job'] for n in final_queue_order
                 ]
                 rank_jobs.append(final_queue_jobs)
             ranked_job_groups.append(rank_jobs)
+            ranked_label_groups.append(rank_labels)
 
-        if self.size == 1:
+        any_named = any(
+            label for labels in ranked_label_groups for label in labels
+        )
+        if self.size == 1 and not any_named:
             # If we can only execute one command at a time we dont need to
             # split up the ranks, which means we dont need semaphores.
             serial_groups = []
             for rank_jobs in ranked_job_groups:
                 serial_groups.extend(list(ub.flatten(rank_jobs)))
             ranked_job_groups = [[serial_groups]]
+            ranked_label_groups = [[None]]
 
         queue_workers = []
+        used_worker_names: set = set()
         flag_dpath = self.dpath / 'semaphores'
         prev_rank_flag_fpaths = None
-        for rank, rank_jobs in enumerate(ranked_job_groups):
+        for rank, (rank_jobs, rank_labels) in enumerate(
+            zip(ranked_job_groups, ranked_label_groups)
+        ):
+            # A named worker is a placement constraint: its jobs share one
+            # session, in submission order where dependencies permit. Ranks get
+            # fresh workers, so a name appearing in two ranks would need two
+            # sessions and could only be honoured by renaming one of them.
+            # Refuse instead -- a guarantee that quietly renames itself is not
+            # one. This can only happen when a dependency on another worker
+            # splits the named worker's own jobs across a rank boundary.
+            repeated = sorted(
+                {la for la in rank_labels if la and la in used_worker_names}
+            )
+            if repeated:
+                raise ValueError(
+                    'worker {} cannot be one session: its jobs are split '
+                    'across execution ranks by a dependency on another '
+                    'worker. Submit them without a worker name, or move the '
+                    'dependency into the same worker.'.format(repeated)
+                )
+            used_worker_names.update(la for la in rank_labels if la)
             # Hack, abuse init workers each time to construct workers
-            workers = self._new_workers(start=len(queue_workers))
+            workers = self._new_workers(
+                start=len(queue_workers), labels=rank_labels
+            )
             rank_workers = []
             for worker, jobs in zip(workers, rank_jobs):
                 # Add a dummy job to wait for dependencies of this linear queue
@@ -618,6 +717,8 @@ class TMUXMultiQueue(base_queue.Queue):
         self.workers = queue_workers
 
     def finalize_text(self, **kwargs: Any) -> str:
+        import shlex
+
         self.order_jobs()
         # Create a driver script
         driver_lines = [
@@ -633,15 +734,17 @@ class TMUXMultiQueue(base_queue.Queue):
             # run_command_in_tmux_queue(command, name)
             # TODO: figure out how to forward environment variables from the
             # running sessions. We dont want to log secrets to plaintext.
+            session = shlex.quote(queue.pathid)
+            source = shlex.quote('source ' + shlex.quote(str(queue.fpath)))
             part = ub.codeblock(
                 f"""
                 ### Run Queue: {queue.pathid} with {len(queue)} jobs
-                tmux new-session -d -s {queue.pathid} "bash"
-                tmux send -t {queue.pathid} \\
-                    "source {queue.fpath}" \\
+                tmux new-session -d -s {session} "bash"
+                tmux send -t {session} \\
+                    {source} \\
                     Enter
                 """
-            ).format()
+            )
             driver_lines.append(part)
         driver_lines += [
             f'echo "Spread jobs across {len(self.workers)} tmux workers"'
@@ -660,21 +763,15 @@ class TMUXMultiQueue(base_queue.Queue):
         Find other tmux sessions that look like they were started with
         cmd_queue and kill them.
         """
-        # A session of this queue is named ``<prefix><name>_<worker>_<rootid>``
-        # (see the worker construction in ``_init_workers``), so the prefix is
-        # the whole test. This used to parse the id with a ``{name}_{rootid}``
-        # template, whose fields are non-greedy: a queue named ``my_queue``
-        # parsed as ``my``, so it missed its own sessions -- and a queue
-        # actually named ``my`` matched ``my_queue``'s and offered to kill
-        # them. That is a bad way to be wrong in a function that kills things.
-        session_prefix = f'{self._tmux_session_prefix}{self.name}_'
         current_sessions = self._tmux_current_sessions()
-        other_session_ids = [
-            info['id']
-            for info in current_sessions
-            if info['id'].startswith(session_prefix)
-        ]
-        # print(f'other_session_ids={other_session_ids}')
+        other_session_ids = scoped_session_ids(
+            [
+                info['id']
+                for info in current_sessions
+                if info['id'].startswith(self._tmux_session_prefix)
+            ],
+            self.name,
+        )
         if not other_session_ids:
             return
 
@@ -693,9 +790,7 @@ class TMUXMultiQueue(base_queue.Queue):
             )
             for sess_id in idle_ids:
                 print(f'  {sess_id}')
-                ub.cmd(
-                    f'tmux kill-session -t {sess_id}', verbose=self.cmd_verbose
-                )
+                tmux.kill_session(sess_id, verbose=self.cmd_verbose)
 
         if not busy_ids:
             return
@@ -718,7 +813,7 @@ class TMUXMultiQueue(base_queue.Queue):
             ):
                 return
         for sess_id in busy_ids:
-            ub.cmd(f'tmux kill-session -t {sess_id}', verbose=self.cmd_verbose)
+            tmux.kill_session(sess_id, verbose=self.cmd_verbose)
 
     def handle_other_sessions(
         self, other_session_handler: str, non_interactive: bool = False
@@ -749,13 +844,13 @@ class TMUXMultiQueue(base_queue.Queue):
         onfail: str = 'kill',
         onexit: str = '',
         system: bool = False,
-        with_textual: str = False,
+        with_textual: str | bool = False,
         check_other_sessions: Optional[bool] = None,
         other_session_handler: str = 'auto',
         monitor: str = 'hybrid',
         non_interactive: bool = False,
         **kw: Any,
-    ) -> None:
+    ) -> Any:
         """
         Execute the queue.
 
@@ -809,7 +904,7 @@ class TMUXMultiQueue(base_queue.Queue):
         self.write()
         manifest_path = self._write_monitor_manifest()
         ub.cmd(
-            f'bash {self.fpath}',
+            ['bash', str(self.fpath)],
             verbose=self.cmd_verbose,
             check=True,
             system=system,
@@ -880,7 +975,7 @@ class TMUXMultiQueue(base_queue.Queue):
         manifest_path: Any,
         onfail: str,
         onexit: str,
-        with_textual: str = False,
+        with_textual: str | bool = False,
     ) -> Any:
         if monitor == 'inline':
             return self.monitor(
@@ -898,19 +993,34 @@ class TMUXMultiQueue(base_queue.Queue):
                 if onexit:
                     extra_args.append(f'--onexit={onexit}')
                 side_session = f'cmdq-monitor-{self.pathid}'
+                import subprocess
+                import warnings
+
                 from rich import print as rich_print
 
-                rich_print(
-                    f'[dim]Spawned attachable monitor in tmux session[/dim] '
-                    f'{side_session} [dim](press [a] to attach)[/dim]'
-                )
-                tmux.spawn_monitor_session(
-                    session_name=side_session,
-                    manifest_path=manifest_path,
-                    attach=False,
-                    verbose=0,
-                    extra_args=extra_args,
-                )
+                try:
+                    tmux.spawn_monitor_session(
+                        session_name=side_session,
+                        manifest_path=manifest_path,
+                        attach=False,
+                        verbose=0,
+                        extra_args=extra_args,
+                    )
+                except (
+                    OSError,
+                    RuntimeError,
+                    subprocess.CalledProcessError,
+                ) as ex:
+                    warnings.warn(
+                        f'Unable to start side monitor: {ex}; '
+                        'falling back to inline monitor.'
+                    )
+                    side_session = None
+                else:
+                    rich_print(
+                        f'[dim]Spawned attachable monitor in tmux session[/dim] '
+                        f'{side_session} [dim](press [a] to attach)[/dim]'
+                    )
             else:
                 import warnings
 
@@ -1133,11 +1243,12 @@ class TMUXMultiQueue(base_queue.Queue):
                 manifest_path=manifest_path,
             )
         table, finished, agg_state = self._build_status_table()
-        if onexit == 'capture':
-            self.capture()
-        if onfail == 'kill' and not agg_state.get('failed'):
-            self.kill()
-        self._print_done_summary(agg_state)
+        if finished:
+            if onexit == 'capture':
+                self.capture()
+            if onfail == 'kill' and not agg_state.get('failed'):
+                self.kill()
+            self._print_done_summary(agg_state)
         return agg_state
 
     def _textual_monitor(
@@ -1147,10 +1258,12 @@ class TMUXMultiQueue(base_queue.Queue):
     ):
         from rich import print as rich_print
 
-        if manifest_path is not None:
-            rich_print(
-                f'[dim]To reattach: cmd_queue monitor --manifest={manifest_path}[/dim]'
-            )
+        # Context-aware: from inside tmux the workers are already reachable and
+        # the navigation key is the useful hint, not a reattach command for a
+        # shell the reader is not in. See cmd_queue.monitor_tips.
+        from cmd_queue.monitor_tips import hint_line
+
+        rich_print(hint_line(manifest_path))
 
         is_running = True
         while is_running:
@@ -1158,8 +1271,15 @@ class TMUXMultiQueue(base_queue.Queue):
             def table_fn():
                 return self._build_live_renderable(side_session=side_session)
 
+            assert CmdQueueMonitorApp is not None
             app = CmdQueueMonitorApp(
-                table_fn, kill_fn=self.kill, attach_session=side_session
+                table_fn,
+                kill_fn=self.kill,
+                attach_session=side_session,
+                # So [h] can offer the reattach command and the tmux
+                # navigation keys; this backend's workers ARE tmux sessions.
+                manifest_path=manifest_path,
+                has_tmux_workers=True,
             )
             app.run()
 
@@ -1318,23 +1438,23 @@ class TMUXMultiQueue(base_queue.Queue):
         side_session: Optional[str] = None,
         manifest_path: Optional[Any] = None,
     ):
-        import sys
-
         from rich import print as rich_print
 
-        if manifest_path is not None:
-            rich_print(
-                f'[dim]To reattach: cmd_queue monitor --manifest={manifest_path}[/dim]'
-            )
+        # Context-aware: from inside tmux the workers are already reachable and
+        # the navigation key is the useful hint, not a reattach command for a
+        # shell the reader is not in. See cmd_queue.monitor_tips.
+        from cmd_queue.monitor_tips import hint_line
 
-        use_keys = side_session is not None and sys.stdin.isatty()
+        rich_print(hint_line(manifest_path))
+
         try:
             _run_live_with_attach(
                 build_renderable=lambda: self._build_live_renderable(
                     side_session=side_session,
                 ),
                 refresh_rate=refresh_rate,
-                side_session=side_session if use_keys else None,
+                side_session=side_session,
+                manifest_path=manifest_path,
             )
         except KeyboardInterrupt:
             from rich.prompt import Confirm
@@ -1639,8 +1759,8 @@ def _attach_hint_renderable(session_name: str) -> Any:
     verb = 'switch-client' if os.environ.get('TMUX') else 'attach'
     return Text.from_markup(
         rf'[dim]Press \[a] to {verb} to monitor session '
-        f"'{session_name}'  •  \\[q] to stop watching (queue keeps "
-        'running)[/dim]'
+        f"'{session_name}'  •  \\[h] tips  •  \\[q] to stop watching "
+        '(queue keeps running)[/dim]'
     )
 
 
@@ -1679,9 +1799,12 @@ def _run_live_with_attach(
     build_renderable: Any,
     refresh_rate: float,
     side_session: Optional[str],
+    manifest_path: Optional[Any] = None,
+    has_tmux_workers: bool = True,
 ) -> None:
-    """Run a ``rich.live.Live`` loop that also accepts ``a``/``q``
-    keypresses when ``side_session`` is provided.
+    """Run a ``rich.live.Live`` loop accepting help/quit on a TTY.
+
+    Attaching is available only when ``side_session`` is provided.
 
     The loop exits when the renderable's ``finished`` flag goes True
     (queue done) or when the user presses ``q``. On ``a`` the Live
@@ -1697,12 +1820,13 @@ def _run_live_with_attach(
 
     console, _console_handle = _live_console()
 
-    if side_session is None:
-        # Plain path with no input handling — preserves old behavior
-        # exactly when there is no side session to attach to.
+    if not sys.stdin.isatty():
+        # Plain path with no input handling for pipes and unattended runs.
         renderable, finished, _ = build_renderable()
         try:
-            with Live(renderable, refresh_per_second=4, console=console) as live:
+            with Live(
+                renderable, refresh_per_second=4, console=console
+            ) as live:
                 while not finished:
                     check_deadline()
                     time.sleep(refresh_rate)
@@ -1719,12 +1843,38 @@ def _run_live_with_attach(
 
     fd = sys.stdin.fileno()
     old_settings = termios.tcgetattr(fd)
+
+    # Toggled by [h]. The tips go INSIDE the live renderable rather than being
+    # printed: a print during Live fights the repaint and lands wherever the
+    # cursor happens to be.
+    show_tips = False
+
+    def _framed():
+        renderable, finished, agg = build_renderable()
+        if show_tips:
+            from rich.console import Group
+
+            from cmd_queue.monitor_tips import tips_renderable
+
+            renderable = Group(
+                renderable,
+                tips_renderable(
+                    side_session,
+                    manifest_path,
+                    has_tmux_workers=has_tmux_workers,
+                    title='Watching this queue',
+                ),
+            )
+        return renderable, finished, agg
+
     try:
         while True:
             tty.setcbreak(fd)
             attach_requested = False
-            renderable, finished, _ = build_renderable()
-            with Live(renderable, refresh_per_second=4, console=console) as live:
+            renderable, finished, _ = _framed()
+            with Live(
+                renderable, refresh_per_second=4, console=console
+            ) as live:
                 while not finished:
                     check_deadline()
                     ready, _, _ = select.select(
@@ -1732,21 +1882,24 @@ def _run_live_with_attach(
                     )
                     if ready:
                         ch = sys.stdin.read(1)
-                        if ch in ('a', 'A'):
+                        if side_session is not None and ch in ('a', 'A'):
                             attach_requested = True
                             break
-                        if ch in ('q', 'Q'):
+                        if ch in ('h', 'H', '?'):
+                            show_tips = not show_tips
+                        elif ch in ('q', 'Q'):
                             return
-                        if ch == '\x03':  # Ctrl-C
+                        elif ch == '\x03':  # Ctrl-C
                             raise KeyboardInterrupt
-                    renderable, finished, _ = build_renderable()
+                    renderable, finished, _ = _framed()
                     live.update(renderable)
             if not attach_requested:
                 return
             # Restore the terminal so tmux gets a clean tty, attach,
             # then loop back into Live with cbreak re-enabled.
             termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
-            _attach_or_switch(side_session)
+            if side_session is not None:
+                _attach_or_switch(side_session)
     finally:
         termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
         if _console_handle is not None:
@@ -1755,9 +1908,18 @@ def _run_live_with_attach(
 
 # Shells a finished worker returns to. A pane whose foreground command is one
 # of these is sitting at a prompt with nothing running.
-_IDLE_SHELL_COMMANDS = frozenset({
-    'bash', 'sh', 'zsh', 'fish', 'dash', 'ksh', 'tcsh', 'csh',
-})
+_IDLE_SHELL_COMMANDS = frozenset(
+    {
+        'bash',
+        'sh',
+        'zsh',
+        'fish',
+        'dash',
+        'ksh',
+        'tcsh',
+        'csh',
+    }
+)
 
 
 def session_is_busy(target_session: str) -> bool:
@@ -1826,7 +1988,7 @@ try:
     if not hasattr(CmdQueueMonitorApp, 'run'):
         raise ImportError('Current textual monitor is broken on new versions')
 except ImportError:
-    CmdQueueMonitorApp = None  # type: ignore
+    CmdQueueMonitorApp = None
 
 
 if 0:

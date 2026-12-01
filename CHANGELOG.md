@@ -7,6 +7,108 @@ This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.htm
 
 ## Version 0.3.3 - Unreleased
 
+### Cancelled Slurm jobs count as failures
+
+The monitor used to label every `CANCELLED` job as skipped, including running
+jobs stopped with `scancel`. These now print `Failed job (CANCELLED)` with
+their log paths and contribute to the failed count and `onfail='kill'`.
+Dependency-blocked jobs remain skipped when the monitor cancels them to clear
+`DependencyNeverSatisfied`, or Slurm retains that reason. A reattached monitor
+with no evidence of an unsatisfiable dependency counts cancellation as failed.
+Both controller queries and the accounting fallback use this rule.
+
+### The CLI accepts ordinary invocations without extra escaping
+
+Everything after the first bare `--` on a `cmd_queue submit` line is now the
+job, and it is taken off the command line before the parser runs. Three
+things follow:
+
+* A job may carry arguments that collide with this CLI's own.
+  `cmd_queue submit q -- python -m thing --workers 99` queues `--workers 99`
+  for the job instead of failing on it.
+* `--jobname` and `--` can be used together. They could not be on Python
+  3.13, where argparse rejected `--jobname X -- cmd`, and where a positional
+  with `nargs='*'` overwrote a `--command=...` value with an empty list --
+  the command was silently dropped and an empty job was queued.
+* The arguments are rejoined with shell quoting, preserving the argv received
+  from the submitting shell. This is not deferred interpretation of arbitrary
+  shell source: expansions, pipes and redirections are processed by that shell.
+  A single argument is used verbatim, so the documented
+  `cmd_queue submit q -- 'cowsay MOO && sleep 1'` runs a bash line rather
+  than being quoted whole into `command not found`.
+
+The queue name may still follow the `--` (`submit --jobname j -- q echo hi`),
+as the tests write it.
+
+### A refused sbatch no longer breaks the whole queue's monitor
+
+The slurm backend dumped its job-id map with a bare `$JOB_052`. An sbatch
+that refuses a job -- an unsatisfiable `--gres`, a bad partition -- sets no
+variable, so the file came out as `"JOB_052": ,` and could not be parsed at
+all: one rejected job took the monitor down for every job in the queue, with
+a `JSONDecodeError` naming a character offset. The dump now defaults to
+`null`, so the file stays readable. Unsubmitted jobs retain their
+`not-submitted` status but contribute to the failed count. The queue says
+how many never made it and which; successfully submitted jobs are still
+monitored.
+
+### The CLI says less, says it better, and starts faster
+
+* **Quiet by default.** Every invocation used to dump the parsed config, and
+  `run` added the whole queue as JSON plus a `submitkw=` and `bash_command=`
+  block per job: measured on an eight-job queue, 99 lines of debugging output
+  before the queue said anything about itself, and one line after. That
+  output now lives at `--verbose=2`. `submit` prints one line naming what it
+  queued.
+* **Faster because of it.** The config dump reaches `ub.urepr`, which imports
+  numpy; `rich` was imported at module load for a handful of prints. Neither
+  happens on the hot path now, and `cmd_queue submit` went from 153ms to
+  93ms, a 39% cut, measured on the same machine and queue.
+* **Mistakes are caught where they are made.** Submitting to a queue that
+  does not exist names the queue and prints `cmd_queue new <name>` (with the
+  queues that do exist); a duplicate job name and a `--depends` on a job that
+  was never submitted are refused by `submit` rather than by `run` much
+  later; a rejected submit no longer claims to have queued anything. These
+  report one line and exit 2 instead of raising a traceback.
+* **`new` says when it replaces a queue** that still had jobs in it.
+* **`cleanup` takes an optional queue name** and kills only that queue's
+  sessions identifiable by their standard IDs or the existing active manifest.
+  Ambiguous older session names without a manifest are left alone by scoped
+  cleanup; the unscoped cleanup command remains available. It lists what it
+  is about to kill instead of dumping every tmux session on the machine,
+  including ones it will not touch.
+* **`list` reports queues, job counts and modification times**, newest
+  first, rather than a list of file paths.
+
+### Jobs can name the tmux session they run in
+
+`submit(..., worker='<name>')`, or `--worker <name>` on the CLI, is a
+constraint on placement: every job carrying that name runs in one tmux
+session named for it -- `cmdq_<queue>_<name>` rather than
+`cmdq_<queue>_<NNN>` -- in submission order where dependencies permit,
+whatever `--workers` says. Dots in labels become underscores in session IDs.
+Choose names that remain distinct after this normalization.
+Named workers are in addition to `--workers`, which sizes the pool the
+unnamed jobs are spread across, so asking for a name never competes with
+another job for a slot. `C-b s` and the monitor then list work by name.
+
+Where the constraint cannot be honoured exactly, the queue refuses to build
+rather than placing a job elsewhere or renaming a session: two names inside
+one dependency chain, a name whose jobs a cross-worker dependency would
+split across execution ranks, a name that could impersonate a numbered
+worker (`000`) or is not a safe session token. `size=1` no longer collapses
+named workers together.
+
+Other backends accept the argument and ignore it.
+
+### `cmd_queue run` reports failure in its exit code
+
+It returns 1 when any job in the queue failed, and warns when the queue was
+empty. Unavailable outcome information retains best-effort semantics.
+It previously exited 0 after printing `Queue complete: FAILED`, so
+anything scripted on top had to parse the monitor's output. `python -m
+cmd_queue` now exits with that status too.
+
 ### The textual monitor is opt-in
 
 `with_textual` now defaults to `False` everywhere it had defaulted to
@@ -23,6 +125,19 @@ press. The rich monitor degrades gracefully in all of those.
 
 Only defaults moved. `with_textual='auto'` still resolves as before, and
 `--with_textual=1` opts in.
+
+### The attachable monitor is the default
+
+`monitor` now defaults to `hybrid` instead of `inline`, matching what
+`TMUXMultiQueue.run()` has always had in its own signature. The config default
+is what a CLI actually passes, so `inline` meant the attachable side session
+was never spawned and the `[a]`-to-attach path was unreachable for every
+config-driven queue -- the code was there, the default never selected it.
+
+`hybrid` gives the same inline table plus a tmux session you can drop into with
+`[a]` and leave with `[q]` without killing anything. `--monitor=inline` opts
+out; non-interactive runs are unaffected, since key handling is gated on stdin
+being a terminal either way.
 
 ### Conflicting tmux sessions no longer block unattended runs
 
@@ -374,4 +489,3 @@ behaviour.
 
 ### Added
 * Initial version
-

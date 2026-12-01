@@ -6,6 +6,7 @@ References:
 
 from __future__ import annotations
 
+import re
 import uuid
 from typing import Any, Dict, List, Optional
 
@@ -118,6 +119,8 @@ class BashJob(base_queue.Job):
         preamble: List[str] | str | None = None,
         setup: List[str] | str | None = None,
         teardown: List[str] | str | None = None,
+        *,
+        worker: Optional[str] = None,
         **kwargs: Any,
     ) -> None:
         self.name = name
@@ -125,6 +128,25 @@ class BashJob(base_queue.Job):
         self.pathid = self.name + '_' + ub.hash_data(uuid.uuid4())[0:8]
         self.kwargs = kwargs  # unused kwargs
         self.cwd = cwd
+        # Which named worker this job belongs in. The tmux backend gives each
+        # distinct name its own tmux session, named for it; other backends
+        # ignore this. The name is part of a tmux session name, and must not
+        # be able to impersonate the numbered workers (`cmdq_<queue>_000`),
+        # so it is checked here where the mistake is made rather than at run
+        # time.
+        if worker is not None:
+            worker = str(worker)
+            if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', worker):
+                raise ValueError(
+                    'worker names may contain letters, digits, dot, dash and '
+                    f'underscore, and must start with an alphanumeric: {worker!r}'
+                )
+            if worker.isdigit():
+                raise ValueError(
+                    'worker names must not be all digits; that is how the '
+                    f'unnamed workers are numbered: {worker!r}'
+                )
+        self.worker = worker
         # The base ``Job`` types ``command`` as ``str | None``; a BashJob always
         # has a concrete command, so narrow it (keeps ``'\n'.join`` well-typed).
         self.command: str = command

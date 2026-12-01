@@ -240,3 +240,41 @@ if __name__ == '__main__':
     import sys
 
     sys.exit(pytest.main([__file__, '-v']))
+
+
+def test_hybrid_spawn_failure_keeps_inline_monitor(monkeypatch, tmp_path):
+    import subprocess
+
+    from cmd_queue.util.util_tmux import tmux
+
+    monkeypatch.setattr('ubelt.find_exe', lambda name: '/usr/bin/tmux')
+    queue = _make_tmux_queue(tmp_path)
+
+    def fail(**kwargs):
+        raise subprocess.CalledProcessError(1, ['tmux', 'new-session'])
+
+    monkeypatch.setattr(tmux, 'spawn_monitor_session', fail)
+    seen = []
+    monkeypatch.setattr(
+        queue, 'monitor', lambda **kw: seen.append(kw) or {'failed': 0}
+    )
+    with pytest.warns(UserWarning, match='falling back to inline'):
+        result = queue._dispatch_monitor(
+            'hybrid', tmp_path / 'manifest.json', '', ''
+        )
+    assert result == {'failed': 0}
+    assert seen[0]['side_session'] is None
+
+
+def test_detach_does_not_kill_running_workers(monkeypatch, tmp_path):
+    queue = _make_tmux_queue(tmp_path)
+    monkeypatch.setattr(queue, '_simple_rich_monitor', lambda *a, **kw: None)
+    monkeypatch.setattr(
+        queue, '_build_status_table', lambda: (None, False, {'failed': 0})
+    )
+
+    def unexpected():
+        raise AssertionError('detached monitoring must not kill jobs')
+
+    monkeypatch.setattr(queue, 'kill', unexpected)
+    assert queue.monitor(onfail='kill') == {'failed': 0}

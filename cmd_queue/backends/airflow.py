@@ -438,7 +438,7 @@ class AirflowQueue(base_queue.Queue):
         return text
         # pass
 
-    def submit(self, command: str, **kwargs: Any) -> AirflowJob:  # ty: ignore[invalid-method-override]
+    def submit(self, command: str, **kwargs: Any) -> AirflowJob:  # ty: ignore[incompatible-method-override]
         name = kwargs.get('name', None)
         if name is None:
             name = kwargs['name'] = f'J{len(self.jobs):04d}-{self.queue_id}'

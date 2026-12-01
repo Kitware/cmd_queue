@@ -1,5 +1,16 @@
 # cmd_queue quality-improvement plan
 
+> **Historical audit (July 2026), not an active mandate.** Read
+> [the maintainer's development principles](../development-principles.md) first.
+> The findings below remain useful, but candidate fixes, phase ordering, and
+> verification gates must be reconsidered for current code and user-requested
+> scope. Extra runtime work or stricter/excess validation requires concrete
+> justification and an explicit maintainer request. A finding or severity label
+> is not authorization to add that work. Prefer permissive, low-cost repairs.
+>
+> For the current release-specific scope, see
+> [0.3.3 stabilization](release-0.3.3-stabilization.md).
+
 Full-repo audit performed 2026-07-09 on branch `dev/0.3.2` at commit `0635f9c`.
 Five parallel deep-audit passes (core, tmux, slurm, airflow/monitor/CLI,
 utils/tests/packaging/hygiene) produced ~45 verified bugs and ~60 improvement
@@ -7,7 +18,7 @@ items; the highest-severity findings were reproduced by executing code, and the
 plans note which. This directory turns those findings into an ordered,
 executable plan.
 
-## How to execute this plan
+## Original audit execution recommendations (historical)
 
 - **Work the phases in order.** Ordering is load-bearing: Phase 1 gives you a
   green baseline to verify against; Phase 2 fixes the *defect class* (shell

@@ -1,5 +1,10 @@
 # Phase 2: Shell quoting and name validation (cross-cutting hardening)
 
+> **Historical repair proposals:** subject to the [development principles](../development-principles.md).
+> Prefer correct shell quoting and backend-local name handling. The proposed
+> global name whitelist and rejection tests below are historical suggestions,
+> not approved input restrictions.
+
 **Goal:** Eliminate the single largest defect class in the codebase — unescaped
 interpolation of user-controlled strings into generated bash — by introducing
 shared helpers and tight name validation, then applying them everywhere.

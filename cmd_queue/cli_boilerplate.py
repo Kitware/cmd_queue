@@ -199,17 +199,17 @@ class CMDQueueConfig(scfg.DataConfig):
     )
 
     monitor = scfg.Value(
-        'inline',
+        'hybrid',
         # NOTE: type=str is important. Without it scriptconfig smartcasts the
         # string 'none' to Python None, which then fails choices validation.
         type=str,
         help=ub.paragraph(
             """
             Where the live status UI runs while jobs execute.
-            hybrid = inline monitor + attachable tmux session (best for
-            interactive use); inline = inline only (default); tmux =
-            detached tmux session only (survives the calling shell); none
-            = headless (reattach hint still printed).
+            hybrid = inline monitor + attachable tmux session, press [a] to
+            drop into a worker and [q] to detach (default); inline = inline
+            only, no attach; tmux = detached tmux session only (survives the
+            calling shell); none = headless (reattach hint still printed).
             """
         ),
         group='cmd-queue',
@@ -274,6 +274,8 @@ class CMDQueueConfig(scfg.DataConfig):
         group='cmd-queue',
     )
 
+    non_interactive = False
+
     def __post_init__(self) -> None:
         from cmd_queue.util.util_yaml import Yaml
 
@@ -322,11 +324,14 @@ class CMDQueueConfig(scfg.DataConfig):
         if 'name' not in queuekw:
             queuekw['name'] = config.queue_name
         # scriptconfig descriptor: ``config.backend`` resolves to str at runtime.
-        queue = cmd_queue.Queue.create(backend=config.backend, **queuekw)  # ty: ignore[invalid-argument-type]
+        _backend = typing.cast(str, config.backend)
+        queue = cmd_queue.Queue.create(backend=_backend, **queuekw)  # ty: ignore[invalid-argument-type]
         if config.virtualenv_cmd:
             # Experimental feature to automatically activate virtual
             # environments
-            virtualenv_cmd = config.virtualenv_cmd
+            virtualenv_cmd = typing.cast(
+                typing.Union[str, None], config.virtualenv_cmd
+            )
             if virtualenv_cmd == 'auto':
                 import os
                 import shlex
@@ -345,7 +350,7 @@ class CMDQueueConfig(scfg.DataConfig):
 
     def run_queue(
         config,
-        queue: 'cmd_queue.Queue',
+        queue: cmd_queue.Queue,
         print_kwargs: Optional[Dict[str, Any]] = None,
         **kwargs: Any,
     ) -> None:
@@ -357,7 +362,6 @@ class CMDQueueConfig(scfg.DataConfig):
             print_kwargs (None | Dict):
         """
 
-        queue: cmd_queue.Queue
         print_thresh = 30
         if config['print_commands'] == 'auto':
             if len(queue) < print_thresh:
@@ -452,14 +456,14 @@ class CmdQueueConfigMixin(kw.Config):
     )
 
     monitor: str = kw.Value(
-        'inline',
+        'hybrid',
         help=ub.paragraph(
             """
             Where the live status UI runs while jobs execute.
-            hybrid = inline monitor + attachable tmux session (best for
-            interactive use); inline = inline only (default); tmux =
-            detached tmux session only (survives the calling shell); none
-            = headless (reattach hint still printed).
+            hybrid = inline monitor + attachable tmux session, press [a] to
+            drop into a worker and [q] to detach (default); inline = inline
+            only, no attach; tmux = detached tmux session only (survives the
+            calling shell); none = headless (reattach hint still printed).
             """
         ),
         group='cmd-queue',
