@@ -72,6 +72,12 @@ def _unit_registery() -> Any:
     return reg
 
 
+def _sinfo_version() -> str:
+    # ub.cmd captures text by default.
+    stdout = cast(str, ub.cmd('sinfo --version').stdout)
+    return stdout.strip().split(' ')[1]
+
+
 def _coerce_mem_megabytes(mem: Union[int, str]) -> int:
     """
     Transform input into an integer representing amount of megabytes.
@@ -621,11 +627,7 @@ class SlurmQueue(base_queue.Queue):
             import json
 
             status['sinfo_working'] = True
-            # ub.cmd().stdout is typed ``str | bytes | None`` but returns
-            # a populated str here (default ``output=True``).
-            status['sinfo_version_str'] = (
-                ub.cmd('sinfo --version').stdout.strip().split(' ')[1]  # ty: ignore[unresolved-attribute, invalid-argument-type]
-            )
+            status['sinfo_version_str'] = _sinfo_version()
             sinfo_out = json.loads(sinfo['out'])
             nodes = sinfo_out['nodes']
             node_states = [node['state'] for node in nodes]
@@ -651,10 +653,7 @@ class SlurmQueue(base_queue.Queue):
                     # Check if nodes are available or down
                     # note: the --json command is not available in
                     # slurm-wlm 19.05.5, but it is in slurm-wlm 21.08.5
-                    sinfo_version_str = (
-                        ub.cmd('sinfo --version').stdout.strip().split(' ')[1]  # ty: ignore[unresolved-attribute, invalid-argument-type]
-                    )
-                    sinfo_major_version = int(sinfo_version_str.split('.')[0])  # ty: ignore[invalid-argument-type]
+                    sinfo_major_version = int(_sinfo_version().split('.')[0])
                     if sinfo_major_version < 21:
                         # Dont check in this case
                         return True
@@ -694,7 +693,7 @@ class SlurmQueue(base_queue.Queue):
 
         return False
 
-    def submit(  # ty: ignore[invalid-method-override]
+    def submit(  # ty: ignore[incompatible-method-override]
         self,
         command: str,
         preamble: Optional[Union[str, List[str]]] = None,

@@ -500,7 +500,8 @@ class CmdQueueCLI(kwconf.ModalCLI):
                     print(f'killed {len(session_ids)} session(s)')
             return 0
 
-    class run(CommonShowRun):
+    # ModalCLI registers nested config classes as subcommands.
+    class run(CommonShowRun):  # ty: ignore[incompatible-attribute-override]
         """
         run a queue
         """

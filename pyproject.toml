@@ -8,6 +8,7 @@ requires = [
 [project]
 name = "cmd_queue"
 description = "The cmd_queue module for a DAG of bash commands"
+readme = "README.rst"
 license = "Apache-2.0"
 license-files = [
   "LICENSE",
@@ -121,7 +122,7 @@ ignore_missing_imports = true
 [tool.ty]
 rules.unused-ignore-comment = "ignore"
 rules.unused-type-ignore-comment = "ignore"
-rules.unresolved-import = "ignore"
+rules.import-not-found = "ignore"
 
 [tool.pytest]
 ini_options.addopts = "-p no:doctest --xdoctest --xdoctest-style=google --ignore-glob=setup.py --ignore-glob=dev --ignore-glob=docs"
